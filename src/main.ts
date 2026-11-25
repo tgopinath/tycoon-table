@@ -1,14 +1,22 @@
 import './style.css';
 import { GameEngine, type GameConfig } from './engine/GameEngine';
 import type { GameState } from './engine/types';
-import { BoardScene } from './three/BoardScene';
+import type { BoardScene } from './three/BoardScene';
 import { sound } from './audio/Sound';
 import { GameView } from './ui/GameView';
 import { hideScreen, howTo, mainMenu, results, settingsModal, setup, welcome } from './ui/screens';
 import { $, clearGame, loadGame, loadSettings, saveGame, type Settings } from './ui/util';
 
 const settings = loadSettings();
-const scene = new BoardScene($('#stage'));
+let scene: BoardScene | null = null;
+// The three.js board is its own chunk: the welcome screen paints first and the table appears behind it once loaded.
+const sceneReady = import('./three/BoardScene').then(({ BoardScene }) => {
+  const sc = new BoardScene($('#stage'));
+  scene = sc;
+  applySettings(settings);
+  sc.idleSpin = !view;
+  return sc;
+});
 let view: GameView | null = null;
 let lastConfig: GameConfig | null = null;
 
@@ -16,6 +24,7 @@ function applySettings(s: Settings) {
   sound.sfxOn = s.sfx;
   sound.setVolume(s.volume);
   sound.setMusic(s.music);
+  if (!scene) return;
   scene.setQuality(s.quality);
   scene.speed = s.fast ? 2.2 : 1;
   scene.follow = s.follow;
@@ -24,7 +33,7 @@ applySettings(settings);
 
 function menu() {
   view?.destroy(); view = null;
-  scene.idleSpin = true;
+  if (scene) scene.idleSpin = true;
   const saved = loadGame<GameState>();
   mainMenu({
     newGame: mode => setup(mode, startNew, menu),
@@ -49,6 +58,10 @@ function startNew(cfg: GameConfig) {
 }
 
 function startGame(e: GameEngine) {
+  void sceneReady.then((scene) => runGame(e, scene));
+}
+
+function runGame(e: GameEngine, scene: BoardScene) {
   hideScreen();
   view?.destroy();
   view = new GameView(e, scene, settings, {
@@ -65,5 +78,4 @@ function startGame(e: GameEngine) {
   if (import.meta.env.DEV) Object.assign(window, { __tycoon: { engine: e, scene, view } });
 }
 
-scene.idleSpin = true;
 welcome(menu);
