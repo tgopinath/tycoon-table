@@ -1,0 +1,66 @@
+// Tycoon Table online play. Paste these match blocks inside
+// `match /databases/{database}/documents { ... }` of the shared gopinath-apps rules,
+// ABOVE the final catch-all `match /{document=**} { allow read, write: if false; }`.
+
+    function tycoonSignedIn() { return request.auth != null; }
+    function tycoonOnly(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+
+    // Public player profiles (name, photo, friend code, presence, stats). Each player writes only their own.
+    match /tycoon_players/{uid} {
+      allow read: if tycoonSignedIn();
+      allow create, update: if tycoonSignedIn() && request.auth.uid == uid
+        && request.resource.data.uid == uid && request.resource.data.name is string && request.resource.data.name.size() <= 80;
+      allow delete: if tycoonSignedIn() && request.auth.uid == uid;
+    }
+
+    // Friendships: doc id is "<uidA>_<uidB>" with uidA < uidB.
+    match /tycoon_friends/{pair} {
+      allow read: if tycoonSignedIn() && request.auth.uid in resource.data.users;
+      allow create: if tycoonSignedIn()
+        && request.resource.data.requester == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.users.size() == 2
+        && request.auth.uid in request.resource.data.users
+        && request.resource.data.users[0] < request.resource.data.users[1]
+        && pair == request.resource.data.users[0] + '_' + request.resource.data.users[1];
+      // Only the person who received the request can accept it.
+      allow update: if tycoonSignedIn() && request.auth.uid in resource.data.users
+        && request.auth.uid != resource.data.requester
+        && tycoonOnly(['status']) && request.resource.data.status == 'accepted';
+      allow delete: if tycoonSignedIn() && request.auth.uid in resource.data.users;
+    }
+
+    // Game invites: sender creates; the recipient accepts/declines; the sender may cancel.
+    match /tycoon_invites/{id} {
+      allow read: if tycoonSignedIn() && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
+      allow create: if tycoonSignedIn() && request.resource.data.from == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow update: if tycoonSignedIn() && tycoonOnly(['status']) && (
+        (request.auth.uid == resource.data.to && request.resource.data.status in ['accepted', 'declined']) ||
+        (request.auth.uid == resource.data.from && request.resource.data.status == 'cancelled'));
+      allow delete: if tycoonSignedIn() && (request.auth.uid == resource.data.from || request.auth.uid == resource.data.to);
+    }
+
+    // Online tables. The host's device runs the rules engine and is the only writer of
+    // game state; other players can only take/edit their own seat and submit actions.
+    match /tycoon_rooms/{roomId} {
+      allow read: if tycoonSignedIn();
+      allow create: if tycoonSignedIn() && request.resource.data.host == request.auth.uid
+        && request.resource.data.status == 'lobby';
+      allow update, delete: if tycoonSignedIn() && request.auth.uid == resource.data.host;
+
+      match /seats/{uid} {
+        allow read: if tycoonSignedIn();
+        allow create, update: if tycoonSignedIn() && request.auth.uid == uid
+          && get(/databases/$(database)/documents/tycoon_rooms/$(roomId)).data.status == 'lobby';
+        allow delete: if tycoonSignedIn() && (request.auth.uid == uid
+          || request.auth.uid == get(/databases/$(database)/documents/tycoon_rooms/$(roomId)).data.host);
+      }
+
+      match /actions/{actionId} {
+        allow create: if tycoonSignedIn() && request.resource.data.uid == request.auth.uid
+          && request.auth.uid in get(/databases/$(database)/documents/tycoon_rooms/$(roomId)).data.playerUids;
+        allow read, delete: if tycoonSignedIn()
+          && request.auth.uid == get(/databases/$(database)/documents/tycoon_rooms/$(roomId)).data.host;
+      }
+    }
