@@ -9,6 +9,7 @@ import {
   DIE_FACES, DIE_NORMALS, coinsFor, makeCardStack, makeCashBundle, makeCoin, makeCoinStack, makeDie, makeHotel, makeHouse, makeToken, makeVault,
 } from './models';
 import { boardTexture, cardBack, woodTexture } from './textures';
+import { Fx, contactShadowTexture, glowTexture, vignetteTexture } from './fx';
 
 export type Quality = 'low' | 'medium' | 'high';
 type Job = { t0: number; dur: number; fn: (t: number) => void; done: () => void };
@@ -52,6 +53,8 @@ export class BoardScene {
   private raycaster = new THREE.Raycaster();
   private boardTop!: THREE.Mesh;
   private colors = new Map<string, string>();
+  private fx!: Fx;
+  private halo!: THREE.Mesh;
 
   constructor(private host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -59,7 +62,7 @@ export class BoardScene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoft was removed in r18x; radius below softens edges
     host.appendChild(this.renderer.domElement);
 
     this.camera = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
@@ -97,15 +100,25 @@ export class BoardScene {
     sun.position.set(-7, 14, 8);
     sun.castShadow = true;
     sun.shadow.camera.left = -9; sun.shadow.camera.right = 9; sun.shadow.camera.top = 9; sun.shadow.camera.bottom = -9;
-    sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02;
+    sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.02; sun.shadow.radius = 3;
     sc.add(sun); this.sun = sun;
     const rim = new THREE.DirectionalLight('#9cc4ff', 0.6); rim.position.set(8, 6, -9); sc.add(rim);
     const lamp = new THREE.PointLight('#ffd9a0', 30, 30, 1.6); lamp.position.set(0, 9, 0); sc.add(lamp);
 
     // table
     const wood = woodTexture();
-    const table = new THREE.Mesh(new THREE.CircleGeometry(40, 64), new THREE.MeshStandardMaterial({ map: wood, roughness: 0.55, metalness: 0.05 }));
+    const table = new THREE.Mesh(new THREE.CircleGeometry(40, 64),
+      new THREE.MeshPhysicalMaterial({ map: wood, roughness: 0.55, metalness: 0.05, clearcoat: 0.25, clearcoatRoughness: 0.45 }));
     table.rotation.x = -Math.PI / 2; table.receiveShadow = true; sc.add(table);
+    // warm pool of lamp light on the wood, falling off into a dark vignette at the table's edge
+    const flat = (size: number, mat: THREE.Material, y: number) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+      m.rotation.x = -Math.PI / 2; m.position.y = y; sc.add(m); return m;
+    };
+    flat(34, new THREE.MeshBasicMaterial({ map: glowTexture('rgba(255,190,110,0.3)', 'rgba(255,160,80,0.1)', 256), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }), 0.004);
+    flat(80, new THREE.MeshBasicMaterial({ color: '#000', alphaMap: vignetteTexture(), transparent: true, depthWrite: false }), 0.006);
+    // soft contact shadow so the board sits on the table even with shadows off
+    flat(S + 3.2, new THREE.MeshBasicMaterial({ color: '#000', alphaMap: contactShadowTexture(), transparent: true, opacity: 0.75, depthWrite: false }), 0.008);
 
     // board base with rounded edges + printed top
     const base = new THREE.Mesh(new RoundedBoxGeometry(S + 0.5, 0.36, S + 0.5, 6, 0.16),
@@ -115,6 +128,14 @@ export class BoardScene {
       new THREE.MeshPhysicalMaterial({ map: boardTexture(), roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.4 }));
     top.rotation.x = -Math.PI / 2; top.position.y = TOP_Y - 0.019; top.receiveShadow = true; sc.add(top);
     this.boardTop = top;
+    // thin polished-gold frame between the printed board and its navy base
+    const outer = new THREE.Shape(), E = S / 2 + 0.13, I = S / 2 - 0.005;
+    outer.moveTo(-E, -E); outer.lineTo(E, -E); outer.lineTo(E, E); outer.lineTo(-E, E); outer.lineTo(-E, -E);
+    const hole = new THREE.Path(); hole.moveTo(-I, -I); hole.lineTo(-I, I); hole.lineTo(I, I); hole.lineTo(I, -I); hole.lineTo(-I, -I);
+    outer.holes.push(hole);
+    const frame = new THREE.Mesh(new THREE.ExtrudeGeometry(outer, { depth: 0.035, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 2 }),
+      new THREE.MeshStandardMaterial({ color: '#d9ad4f', metalness: 1, roughness: 0.28, envMapIntensity: 1.4 }));
+    frame.rotation.x = -Math.PI / 2; frame.position.y = TOP_Y - 0.03; frame.receiveShadow = true; sc.add(frame);
     const trim = new THREE.Mesh(new THREE.TorusGeometry(1, 1, 1, 1), new THREE.MeshBasicMaterial()); trim.visible = false;
 
     // bank vault + cash stacks
@@ -141,6 +162,11 @@ export class BoardScene {
     this.mark.rotation.x = -Math.PI / 2; this.mark.position.y = TOP_Y + 0.004; this.mark.visible = false; sc.add(this.mark);
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.36, 48), new THREE.MeshBasicMaterial({ color: '#ffe27a', transparent: true, opacity: 0.9, depthWrite: false }));
     this.ring.rotation.x = -Math.PI / 2; this.ring.position.y = TOP_Y + 0.006; sc.add(this.ring);
+    // soft glow under the active player's token, in their colour
+    this.halo = new THREE.Mesh(new THREE.PlaneGeometry(1.25, 1.25),
+      new THREE.MeshBasicMaterial({ map: glowTexture('rgba(255,255,255,0.9)', 'rgba(255,255,255,0.3)'), color: '#ffe27a', transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.halo.rotation.x = -Math.PI / 2; this.halo.position.y = TOP_Y + 0.005; sc.add(this.halo);
+    this.fx = new Fx(sc);
     void trim;
   }
 
@@ -153,6 +179,8 @@ export class BoardScene {
     this.sun.shadow.mapSize.set(size, size);
     this.sun.shadow.map?.dispose(); (this.sun.shadow as { map: THREE.WebGLRenderTarget | null }).map = null;
     this.scene.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m) m.needsUpdate = true; });
+    this.fx.density = q === 'low' ? 0.5 : q === 'medium' ? 0.75 : 1;
+    this.resize();
   }
 
   private resize() {
@@ -163,6 +191,7 @@ export class BoardScene {
     const aspect = w / h;
     this.camera.fov = aspect < 0.8 ? 50 : 38;
     this.camera.updateProjectionMatrix();
+    this.fx?.setViewport(h * this.renderer.getPixelRatio(), this.camera.fov);
     this.isStatic = Math.min(w, h) < 600;
     this.controls.enabled = !this.isStatic;
     if (this.isStatic) { this.placeStatic(); return; }
@@ -241,6 +270,9 @@ export class BoardScene {
       this.ring.visible = true;
       this.ring.position.x = tok.position.x; this.ring.position.z = tok.position.z;
       const s = 1 + Math.sin(now / 260) * 0.08; this.ring.scale.set(s, s, s);
+      this.halo.visible = true;
+      this.halo.position.x = tok.position.x; this.halo.position.z = tok.position.z;
+      (this.halo.material as THREE.MeshBasicMaterial).opacity = 0.55 + Math.sin(now / 260) * 0.12;
       if (this.follow && !this.userCam && !this.isStatic && !this.idleSpin) {
         this.camGoal.set(this.topView ? 0 : tok.position.x * 0.35, 0, this.topView ? 0.7 : tok.position.z * 0.35);
         this.controls.target.lerp(this.camGoal, 0.03);
@@ -253,7 +285,8 @@ export class BoardScene {
           if (Math.abs(dt) > 0.002) this.setSph(sp.radius, sp.phi, sp.theta + dt * 0.035);
         }
       }
-    } else this.ring.visible = false;
+    } else { this.ring.visible = false; this.halo.visible = false; }
+    this.fx.update(now);
     if (this.idleSpin && !this.isStatic) {
       const a = now / 9000;
       this.camera.position.set(Math.sin(a) * 15 * this.fit, 11 * this.fit, Math.cos(a) * 15 * this.fit);
@@ -361,7 +394,11 @@ export class BoardScene {
       this.controls.target.lerpVectors(t0, t1, e);
     });
   }
-  setActive(id: string | null) { this.activeId = id; this.userCam = false; }
+  setActive(id: string | null) {
+    this.activeId = id; this.userCam = false;
+    const c = id ? this.colors.get(id) : null;
+    if (c) (this.halo.material as THREE.MeshBasicMaterial).color.set(c);
+  }
 
   private slotFor(id: string): [number, number] {
     const meta = this.tokenMeta.get(id)!;
@@ -408,6 +445,9 @@ export class BoardScene {
       });
       tok.rotation.y = this.headingFor(meta.pos);
       settleOthers();
+      const land = new THREE.Vector3(x, TOP_Y + 0.01, z);
+      this.fx.ripple(land, this.colors.get(id) ?? '#ffe27a', 0.3, 1.4, 700);
+      this.fx.puff(land, '#fff1d6', 12, 1.1);
       return;
     }
     meta.inJail = false;
@@ -427,6 +467,9 @@ export class BoardScene {
     }
     tok.rotation.y = this.headingFor(meta.pos);
     settleOthers();
+    const land = new THREE.Vector3(tok.position.x, TOP_Y + 0.01, tok.position.z), pc = this.colors.get(id) ?? '#ffe27a';
+    this.fx.ripple(land, pc, 0.25, 1.1, 600);
+    this.fx.puff(land, '#fff1d6', 8, 0.8);
     await this.anim(160, t => { const s = 1.25 * (1 + Math.sin(t * Math.PI) * 0.12); tok.scale.set(1.25, s, 1.25); });
   }
 
@@ -452,7 +495,12 @@ export class BoardScene {
     if (!tok) return;
     const y0 = tok.position.y;
     this.setActive(id);
-    await this.anim(2400, t => { tok.position.y = y0 + Math.sin(t * Math.PI) * 1.6; tok.rotation.y += 0.12; });
+    let last = 0;
+    await this.anim(2400, t => {
+      tok.position.y = y0 + Math.sin(t * Math.PI) * 1.6; tok.rotation.y += 0.12;
+      const n = Math.floor(t * 12);
+      if (n > last) { last = n; this.fx.sparks(tok.position.clone(), n % 2 ? '#ffd76a' : this.colors.get(id) ?? '#fff', 8, 1); }
+    });
   }
 
   /* ───────────── dice ───────────── */
@@ -470,6 +518,7 @@ export class BoardScene {
       const from = new THREE.Vector3(-3.5 + k * 0.6, TOP_Y + 2.6, 4.2 + k * 0.3);
       const to = new THREE.Vector3(-0.45 + k * 0.9 + (Math.random() - 0.5) * 0.4, TOP_Y + 0.25, 1.2 + (Math.random() - 0.5) * 0.5);
       const tmp = new THREE.Quaternion();
+      let bounces = 0;
       return this.anim(1150 + k * 120, t => {
         const e = ease.outCubic(t);
         die.position.lerpVectors(from, to, e);
@@ -477,7 +526,10 @@ export class BoardScene {
         die.position.y = TOP_Y + 0.25 + Math.abs(Math.cos(t * Math.PI * 3.2)) * 2.3 * (1 - t) ** 2;
         tmp.setFromAxisAngle(axis, spins * Math.PI * 2 * (1 - e));
         die.quaternion.copy(qStart).premultiply(tmp).slerp(qEnd, Math.min(1, t * 1.25));
-      });
+        // little dust puff each time the die hits the board
+        const b = Math.floor(t * 3.2 + 0.5);
+        if (b > bounces && b <= 3) { bounces = b; this.fx.puff(new THREE.Vector3(die.position.x, TOP_Y + 0.02, die.position.z), '#f3e6cf', b === 1 ? 9 : 5, 0.6 * (1 - t) + 0.2); }
+      }).then(() => { if (vals[0] === vals[1] && k === 1) for (const d of this.dice) this.fx.sparks(d.position.clone(), '#ffd76a', 12, 0.8); });
     });
     await Promise.all(jobs);
   }
@@ -534,6 +586,10 @@ export class BoardScene {
       fresh.scale.set(e, houses === 5 ? Math.min(1, t * 1.3) * e : e, e);
       fresh.position.y = y + (1 - ease.outCubic(t)) * 1.2;
     });
+    const at = new THREE.Vector3(fresh.position.x, TOP_Y + 0.02, fresh.position.z);
+    this.fx.puff(at, '#f6ead2', houses === 5 ? 16 : 10, houses === 5 ? 1.3 : 0.8);
+    this.fx.sparks(at.clone().setY(TOP_Y + 0.4), color, houses === 5 ? 22 : 10, houses === 5 ? 1.1 : 0.7);
+    if (houses === 5) this.fx.ripple(at, '#ffd76a', 0.3, 1.6, 800);
   }
 
   setPot(amount: number) {
@@ -566,7 +622,10 @@ export class BoardScene {
           coin.rotation.x = t * Math.PI * 4; coin.rotation.z = t * Math.PI * 2;
           coin.scale.setScalar(t > 0.85 ? 1 - (t - 0.85) / 0.15 * 0.9 : 1);
         });
-      }).then(() => { this.scene.remove(coin); });
+      }).then(() => {
+        this.scene.remove(coin);
+        if (k % 2 === 0 || k === coins.length - 1) this.fx.sparks(b, '#ffcf4a', 4, 0.5);
+      });
     });
     await Promise.all(flights);
   }
