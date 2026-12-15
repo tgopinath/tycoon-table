@@ -24,6 +24,7 @@
     <div id="modal" hidden></div>
     <aside id="landed" hidden aria-live="polite"></aside>
     <div id="toasts"></div>
+    <script async id="btsdk" src="https://games.baniantreee.com/sdk/baniantree.js"></script>
     <script type="module" src="/src/main.ts"></script>
     <script>
       if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));

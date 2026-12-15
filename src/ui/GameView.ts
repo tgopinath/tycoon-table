@@ -9,6 +9,7 @@ import { sound } from '../audio/Sound';
 import type { BoardScene } from '../three/BoardScene';
 import { $, $$, esc, fmtTime, money, saveGame, saveSettings, type Settings, toast } from './util';
 import { settingsModal } from './screens';
+import { btEvents, btGameOver } from '../baniantree';
 
 type PanelModal = 'build' | 'mortgage' | 'trade' | 'history' | 'jail' | 'pause' | 'portfolio' | 'tile' | 'settings' | 'confirmEnd';
 const DENOMS = [500, 100, 50, 20, 10, 5, 1];
@@ -69,6 +70,7 @@ export class GameView {
   /* ───────────── controller ───────────── */
   async act(a: Action, fromAI = false): Promise<boolean> {
     if (this.busy) return false;
+    const head = this.e.head;
     const r = this.e.dispatch(a);
     if (!r.ok) {
       if (!fromAI) { sound.play('error'); toast(esc(r.error ?? 'Not allowed'), 'error'); }
@@ -77,7 +79,9 @@ export class GameView {
     if (this.modal?.startsWith('prompt:')) this.closeModal();
     this.busy = true;
     this.render();
-    try { await this.playEvents(this.e.drainEvents()); } finally { this.busy = false; }
+    const evs = this.e.drainEvents();
+    btEvents(this.s, evs, a, head);
+    try { await this.playEvents(evs); } finally { this.busy = false; }
     saveGame(this.s);
     this.render();
     this.refreshLanded();
@@ -181,6 +185,7 @@ export class GameView {
   private finish() {
     this.closeModal();
     const winner = this.e.ranking()[0].p;
+    btGameOver(this.e);
     sound.play('victory');
     this.scene.celebrate(winner.id).then(() => this.cb.finished());
   }

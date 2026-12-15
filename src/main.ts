@@ -5,6 +5,7 @@ import type { BoardScene } from './three/BoardScene';
 import { sound } from './audio/Sound';
 import { GameView } from './ui/GameView';
 import { hideScreen, howTo, mainMenu, results, settingsModal, setup, welcome } from './ui/screens';
+import { initBaniantree } from './baniantree';
 import { $, clearGame, loadGame, loadSettings, saveGame, type Settings } from './ui/util';
 
 const settings = loadSettings();
@@ -79,3 +80,4 @@ function runGame(e: GameEngine, scene: BoardScene) {
 }
 
 welcome(menu);
+initBaniantree();
