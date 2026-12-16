@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type { Deck, GameState, TokenId } from '../engine/types';
+import type { Deck, GameState, TokenId, SkinId } from '../engine/types';
 import { isOwnable } from '../engine/managers';
 import { S, TOP_Y, buildingSpot, tileAt, tileGeom, tokenSpot } from './layout';
 import {
   DIE_FACES, DIE_NORMALS, coinsFor, makeCardStack, makeCashBundle, makeCoin, makeCoinStack, makeDie, makeHotel, makeHouse, makeToken, makeVault,
 } from './models';
 import { boardTexture, cardBack, woodTexture } from './textures';
+import { board } from '../engine/data/boards';
 import { Fx, contactShadowTexture, glowTexture, vignetteTexture } from './fx';
 
 export type Quality = 'low' | 'medium' | 'high';
@@ -149,6 +150,8 @@ export class BoardScene {
     // decks
     const ch = makeCardStack(cardBack('chance'), '#E76F1E'); ch.position.set(-2.6, TOP_Y, 2.3); ch.rotation.y = Math.PI / 4; sc.add(ch);
     const cm = makeCardStack(cardBack('community'), '#138A8A'); cm.position.set(2.6, TOP_Y, 2.3); cm.rotation.y = -Math.PI / 4; sc.add(cm);
+    this.deckStacks = [ch, cm];
+    this.boardId = board().id;
     // free-parking pot
     this.pot = new THREE.Group(); const pg = tileGeom(20); this.pot.position.set(pg.cx + 0.3, TOP_Y, pg.cz + 0.3); sc.add(this.pot);
     // dice
@@ -302,6 +305,7 @@ export class BoardScene {
   /* ───────────── state sync ───────────── */
   /** Rebuild everything from a game state (new game or loaded save). */
   load(s: GameState) {
+    this.applyBoard();
     for (const t of this.tokens.values()) this.scene.remove(t);
     for (const b of this.buildings.values()) this.scene.remove(b);
     for (const p of this.ownerPlates.values()) this.scene.remove(p);
@@ -309,7 +313,7 @@ export class BoardScene {
     for (const p of s.players) {
       this.colors.set(p.id, p.color);
       if (p.bankrupt) continue;
-      this.addToken(p.id, p.token, p.color);
+      this.addToken(p.id, p.token, p.color, p.skin);
       this.tokenMeta.set(p.id, { inJail: p.inJail, pos: p.position });
     }
     this.layoutTokens();
@@ -322,8 +326,24 @@ export class BoardScene {
     this.setActive(s.players[s.turn].id);
   }
 
-  private addToken(id: string, token: TokenId, color: string) {
-    const g = makeToken(token, color);
+  private deckStacks: THREE.Group[] = [];
+  private boardId = '';
+  /** Reprint the board and deck backs when the game uses another board theme. */
+  applyBoard() {
+    if (this.boardId === board().id || !this.boardTop) return;
+    this.boardId = board().id;
+    const m = this.boardTop.material as THREE.MeshPhysicalMaterial;
+    m.map?.dispose(); m.map = boardTexture(); m.needsUpdate = true;
+    this.deckStacks.forEach((st, k) => st.traverse(o => {
+      const mats = (o as THREE.Mesh).material;
+      if (!Array.isArray(mats)) return;
+      const top = mats[2] as THREE.MeshStandardMaterial;
+      if (top?.map) { top.map.dispose(); top.map = cardBack(k === 0 ? 'chance' : 'community'); top.needsUpdate = true; }
+    }));
+  }
+
+  private addToken(id: string, token: TokenId, color: string, skin?: SkinId) {
+    const g = makeToken(token, color, skin);
     this.scene.add(g); this.tokens.set(id, g);
   }
   /** Fixed, near top-down camera sized so the whole board fits the screen. */

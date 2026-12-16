@@ -3,6 +3,8 @@
 
 export type EntityId = string; // 'bank' | 'pot' | player id
 export type TokenId = 'car' | 'ship' | 'cat' | 'dog' | 'rocket' | 'crown' | 'plane' | 'robot';
+/** Cosmetic finish for a token (unlocked by the daily login streak). */
+export type SkinId = 'classic' | 'chrome' | 'gold' | 'glass' | 'neon' | 'onyx';
 export type Personality = 'conservative' | 'aggressive' | 'builder' | 'trader' | 'balanced';
 export type TileKind =
   | 'start' | 'property' | 'railway' | 'utility' | 'chance' | 'community'
@@ -35,6 +37,9 @@ export interface Player {
   color: string;
   isAI: boolean;
   personality?: Personality;
+  skin?: SkinId;
+  /** Online games: the account uid that controls this seat. */
+  uid?: string;
   cash: number;
   position: number;
   inJail: boolean;
@@ -55,6 +60,12 @@ export interface Rules {
   maxJailTurns: number;
   mortgageInterest: number;
   timeLimitMin: number; // 0 = unlimited
+  /** End after this many rounds, ranked by net worth (0 = unlimited). */
+  maxRounds: number;
+  /** Seconds a human has to act before the game plays a safe move for them (0 = off). */
+  turnTimerSec: number;
+  /** Owning a whole colour group doubles the base rent of its unimproved streets. */
+  fullSetDoubleRent: boolean;
   houses: number;
   hotels: number;
   evenBuild: boolean;
@@ -140,7 +151,13 @@ export interface GameState {
   id: string;
   version: number;
   seq: number;
-  mode: 'local' | 'single' | 'tutorial';
+  mode: 'local' | 'single' | 'tutorial' | 'daily' | 'online';
+  /** Board theme (names, colours, cards, currency). Missing in old saves = classic. */
+  board?: 'classic' | 'india';
+  /** Seeded games (the daily challenge) keep their RNG state here so saves resume identically. */
+  rngState?: number;
+  /** Daily challenge date, YYYY-MM-DD. */
+  daily?: string;
   rules: Rules;
   players: Player[];
   props: Record<number, PropState>;
@@ -160,7 +177,7 @@ export interface GameState {
   transactions: Transaction[];
   startedAt: number;
   elapsedMs: number;
-  endReason: 'last' | 'time' | 'agreement' | null;
+  endReason: 'last' | 'time' | 'rounds' | 'agreement' | null;
 }
 
 export type Action =

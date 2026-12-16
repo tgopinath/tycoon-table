@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import type { TokenId } from '../engine/types';
+import type { SkinId, TokenId } from '../engine/types';
 import { brickTexture, coinFace, diceFace, labelTexture, towerWindows } from './textures';
 
 // "Plastic toy" finish like printed board-game pieces.
@@ -60,16 +60,29 @@ export function makeHotel(ownerColor: string, seed: number): THREE.Group {
 }
 
 /* ───────────── Tokens ───────────── */
-export function makeToken(id: TokenId, color: string): THREE.Group {
-  const body = new THREE.MeshPhysicalMaterial({ color, metalness: 0.55, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1 });
-  const chrome = metal('#e3e6ea', 0.12);
+/** Token body finish per cosmetic skin. The base ring keeps the player colour so seats stay readable. */
+function skinMaterial(skin: SkinId, color: string): THREE.Material {
+  switch (skin) {
+    case 'chrome': return new THREE.MeshPhysicalMaterial({ color: '#eef1f5', metalness: 1, roughness: 0.06, clearcoat: 1 });
+    case 'gold': return new THREE.MeshPhysicalMaterial({ color: '#e0b04a', metalness: 1, roughness: 0.18, clearcoat: 0.8 });
+    case 'glass': return new THREE.MeshPhysicalMaterial({ color, metalness: 0, roughness: 0.05, transmission: 0.75, thickness: 0.2, ior: 1.45, clearcoat: 1 });
+    case 'neon': return new THREE.MeshPhysicalMaterial({ color, emissive: color, emissiveIntensity: 1.2, roughness: 0.3, metalness: 0.2 });
+    case 'onyx': return new THREE.MeshPhysicalMaterial({ color: '#15151a', metalness: 0.4, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
+    default: return new THREE.MeshPhysicalMaterial({ color, metalness: 0.55, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1 });
+  }
+}
+
+export function makeToken(id: TokenId, color: string, skin: SkinId = 'classic'): THREE.Group {
+  const body = skinMaterial(skin, color);
+  const ring = skin === 'classic' ? body : new THREE.MeshPhysicalMaterial({ color, metalness: 0.55, roughness: 0.25, clearcoat: 1 });
+  const chrome = skin === 'onyx' ? metal('#d9ad4f', 0.2) : metal('#e3e6ea', 0.12);
   const dark = plastic('#1c1d22');
   const white = plastic('#fafafa');
   const g = new THREE.Group();
   const add = (o: THREE.Object3D) => { g.add(o); return o; };
   // base disc
   add(mesh(new THREE.CylinderGeometry(0.2, 0.22, 0.05, 40), chrome, 0, 0.025, 0));
-  add(mesh(new THREE.TorusGeometry(0.205, 0.016, 10, 48), body, 0, 0.05, 0)).rotation.x = Math.PI / 2;
+  add(mesh(new THREE.TorusGeometry(0.205, 0.016, 10, 48), ring, 0, 0.05, 0)).rotation.x = Math.PI / 2;
   const top = new THREE.Group(); top.position.y = 0.05; g.add(top);
   const t = (o: THREE.Object3D) => { top.add(o); return o; };
   switch (id) {

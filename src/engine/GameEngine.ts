@@ -1,15 +1,26 @@
 import { TILES } from './data/board';
 import { CARD_BY_ID, DECK_TITLE } from './data/cards';
 import { DEFAULT_RULES } from './data/rules';
+import { board, cash, setBoard, type BoardId } from './data/boards';
 import * as M from './managers';
 import { GameError, getPlayer, currentPlayer, activePlayers } from './managers';
 import type {
-  Action, Ctx, Followup, GameEvent, GameState, NewPrompt, PayPrompt, Player, Prompt, Result, Rules, TokenId, Personality,
+  Action, Ctx, Followup, GameEvent, GameState, NewPrompt, PayPrompt, Player, Prompt, Result, Rules, TokenId, Personality, SkinId,
   AuctionPrompt,
 } from './types';
 
-export interface PlayerConfig { name: string; token: TokenId; color: string; isAI: boolean; personality?: Personality }
-export interface GameConfig { players: PlayerConfig[]; rules?: Partial<Rules>; mode: GameState['mode'] }
+export interface PlayerConfig { name: string; token: TokenId; color: string; isAI: boolean; personality?: Personality; skin?: SkinId; uid?: string }
+export interface GameConfig {
+  players: PlayerConfig[]; rules?: Partial<Rules>; mode: GameState['mode'];
+  board?: BoardId;
+  /** Fixed seed: dice, decks and AI choices follow it (daily challenge). */
+  seed?: number;
+  daily?: string;
+}
+
+/** Park–Miller step: deterministic and tiny, so the seed state fits in the save. */
+export const nextSeed = (x: number) => (x * 16807) % 2147483647;
+export const seedFrom = (n: number) => (Math.abs(Math.floor(n)) % 2147483646) + 1;
 
 /**
  * Authoritative rules engine. Every change goes through dispatch(), which
@@ -21,10 +32,22 @@ export class GameEngine {
   private events: GameEvent[] = [];
   private buffer: Prompt[] | null = null;
 
-  constructor(state: GameState, private rng: () => number = Math.random) { this.s = state; }
+  private rng: () => number;
+  constructor(state: GameState, rng: () => number = Math.random) {
+    state.rules = { ...DEFAULT_RULES, ...state.rules };
+    this.s = state;
+    setBoard(state.board);
+    // A seeded game draws from the state, so a rolled-back action also rolls back the RNG.
+    this.rng = state.rngState != null ? () => { this.s.rngState = nextSeed(this.s.rngState!); return (this.s.rngState - 1) / 2147483646; } : rng;
+  }
+  /** The game's random source (seeded for the daily challenge); the AI uses it too. */
+  random = () => this.rng();
 
   static create(cfg: GameConfig, rng: () => number = Math.random): GameEngine {
     if (cfg.players.length < 2 || cfg.players.length > 6) throw new GameError('2–6 players required');
+    setBoard(cfg.board);
+    let seedState = cfg.seed != null ? seedFrom(cfg.seed) : undefined;
+    if (seedState != null) rng = () => { seedState = nextSeed(seedState!); return (seedState - 1) / 2147483646; };
     const rules: Rules = { ...DEFAULT_RULES, ...cfg.rules };
     const props: GameState['props'] = {};
     for (const t of TILES) if (M.isOwnable(t.id)) props[t.id] = { owner: null, houses: 0, mortgaged: false };
@@ -34,13 +57,17 @@ export class GameEngine {
       players: cfg.players.map((c, i) => ({
         id: `p${i + 1}`, name: c.name.trim() || `Player ${i + 1}`, token: c.token, color: c.color, isAI: c.isAI,
         personality: c.isAI ? c.personality ?? 'balanced' : undefined,
+        ...(c.skin && c.skin !== 'classic' ? { skin: c.skin } : {}), ...(c.uid ? { uid: c.uid } : {}),
         cash: rules.startingCash, position: 0, inJail: false, jailTurns: 0, jailCards: [], doublesCount: 0, bankrupt: false,
         stats: { rentCollected: 0, rentPaid: 0, earned: 0, spent: 0 },
       })),
       props, turn: 0, round: 1, phase: 'roll', rolledThisTurn: false, canRollAgain: false, tradesThisTurn: 0,
       lastDice: null, queue: [], decks: M.initDecks(rng), housesLeft: rules.houses, hotelsLeft: rules.hotels, pot: 0,
       log: [], transactions: [], startedAt: Date.now(), elapsedMs: 0, endReason: null,
+      board: cfg.board ?? 'classic',
+      ...(cfg.daily ? { daily: cfg.daily } : {}),
     };
+    if (seedState != null) s.rngState = seedState;
     const e = new GameEngine(s, rng);
     e.log(`Game started. First turn: ${s.players[0].name}.`);
     return e;
@@ -133,12 +160,12 @@ export class GameEngine {
         const h = this.requirePrompt(a.playerId, a.promptId);
         if (h.kind !== 'buy') throw new GameError('Nothing to buy');
         const p = getPlayer(s, a.playerId), t = TILES[h.tileId];
-        if (p.cash < t.price!) throw new GameError(`You need $${t.price} to buy ${t.name}`, 'INSUFFICIENT_FUNDS');
+        if (p.cash < t.price!) throw new GameError(`You need ${cash(t.price!)} to buy ${t.name}`, 'INSUFFICIENT_FUNDS');
         this.resolve(() => {
           M.transfer(this.ctx, { from: p.id, to: 'bank', amount: t.price!, type: 'buy_property', reason: `Bought ${t.name}` });
           s.props[t.id].owner = p.id;
           this.events.push({ type: 'own', tileId: t.id, owner: p.id });
-          this.log(`${p.name} bought ${t.name} for $${t.price}.`, p.id, 'good');
+          this.log(`${p.name} bought ${t.name} for ${cash(t.price!)}.`, p.id, 'good');
         });
         break;
       }
@@ -323,7 +350,7 @@ export class GameEngine {
         break;
       case 'parking':
         if (s.rules.freeParkingPot && s.pot > 0)
-          this.push({ kind: 'collect', playerId: p.id, from: 'pot', amount: s.pot, title: 'Free Parking Jackpot', reason: 'Free Parking pot', txType: 'free_parking' });
+          this.push({ kind: 'collect', playerId: p.id, from: 'pot', amount: s.pot, title: `${board().pot} jackpot`, reason: board().pot, txType: 'free_parking' });
         break;
       default: break;
     }
@@ -341,7 +368,7 @@ export class GameEngine {
             const each = h.amount / h.split.length;
             M.transferBatch(this.ctx, h.split.map(to => ({ from: p.id, to, amount: each, type: h.txType, reason: h.reason })));
           } else M.transfer(this.ctx, { from: p.id, to: h.to, amount: h.amount, type: h.txType, reason: h.reason });
-          this.log(`${p.name} paid $${h.amount} — ${h.reason}${h.split ? '' : ` → ${M.entityName(s, h.to)}`}.`, p.id, 'bad');
+          this.log(`${p.name} paid ${cash(h.amount)} — ${h.reason}${h.split ? '' : ` → ${M.entityName(s, h.to)}`}.`, p.id, 'bad');
           if (h.after) this.followup(p, h.after);
         });
         break;
@@ -350,7 +377,7 @@ export class GameEngine {
         const amount = h.from === 'pot' ? s.pot : h.amount;
         this.resolve(() => {
           if (amount > 0) M.transfer(this.ctx, { from: h.from, to: p.id, amount, type: h.txType, reason: h.reason });
-          this.log(`${p.name} collected $${amount} — ${h.reason}.`, p.id, 'good');
+          this.log(`${p.name} collected ${cash(amount)} — ${h.reason}.`, p.id, 'good');
         });
         break;
       }
@@ -400,10 +427,10 @@ export class GameEngine {
     const s = this.s, t = TILES[h.tileId], p = getPlayer(s, pid);
     const idx = h.active.indexOf(pid);
     if (bid !== null) {
-      if (!Number.isInteger(bid) || bid <= h.highBid) throw new GameError(`Bid more than $${h.highBid}`);
+      if (!Number.isInteger(bid) || bid <= h.highBid) throw new GameError(`Bid more than ${cash(h.highBid)}`);
       if (bid > p.cash) throw new GameError('You cannot bid more than your cash');
       h.highBid = bid; h.highBidder = pid;
-      this.log(`${p.name} bids $${bid} for ${t.name}.`, pid);
+      this.log(`${p.name} bids ${cash(bid)} for ${t.name}.`, pid);
       if (h.active.length === 1) { this.finishAuction(h); return; }
       h.playerId = h.active[(idx + 1) % h.active.length];
       return;
@@ -420,7 +447,7 @@ export class GameEngine {
       M.transfer(this.ctx, { from: w.id, to: 'bank', amount: h.highBid, type: 'auction', reason: `Won auction for ${t.name}` });
       this.s.props[t.id].owner = w.id;
       this.events.push({ type: 'own', tileId: t.id, owner: w.id });
-      this.log(`${w.name} won ${t.name} at auction for $${h.highBid}.`, w.id, 'good');
+      this.log(`${w.name} won ${t.name} at auction for ${cash(h.highBid)}.`, w.id, 'good');
     });
   }
 
@@ -468,6 +495,7 @@ export class GameEngine {
       if (!s.players[j].bankrupt) { idx = j; break; }
     }
     if (idx <= s.turn) s.round++;
+    if (s.rules.maxRounds > 0 && s.round > s.rules.maxRounds) { s.round = s.rules.maxRounds; this.gameOver('rounds'); return; }
     s.turn = idx;
     s.phase = 'roll';
     const next = currentPlayer(s);
@@ -475,11 +503,11 @@ export class GameEngine {
     this.log(`Turn → ${next.name}${next.inJail ? ' (in Jail)' : ''}`, next.id, 'info');
   }
 
-  private gameOver(reason: 'last' | 'time' | 'agreement') {
+  private gameOver(reason: 'last' | 'time' | 'rounds' | 'agreement') {
     this.s.phase = 'over';
     this.s.endReason = reason;
     this.s.queue = [];
-    this.log(reason === 'last' ? 'Only one player remains. Game over!' : reason === 'time' ? 'Time is up! Final scores by net worth.' : 'Players agreed to end the game.', undefined, 'info');
+    this.log(reason === 'last' ? 'Only one player remains. Game over!' : reason === 'time' ? 'Time is up! Final scores by net worth.' : reason === 'rounds' ? `All ${this.s.rules.maxRounds} rounds played. Final scores by net worth.` : 'Players agreed to end the game.', undefined, 'info');
     this.events.push({ type: 'gameover' });
   }
 

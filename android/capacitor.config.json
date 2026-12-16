@@ -1,0 +1,7 @@
+{
+  "appId": "com.gopinath.tycoontable",
+  "appName": "Tycoon Table",
+  "webDir": "www",
+  "android": { "appendUserAgent": "TycoonTable-Android", "backgroundColor": "#1a1410" },
+  "plugins": { "SystemBars": { "insetsHandling": "css" } }
+}

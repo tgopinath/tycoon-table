@@ -2,6 +2,7 @@
 // serialised, replayed and validated on a server.
 import { GROUPS, GROUP_BY_ID, RAIL_RENT, TILES, UTILITY_MULT } from './data/board';
 import { CARDS } from './data/cards';
+import { board, cash } from './data/boards';
 import type { Ctx, Deck, EntityId, GameState, Player, Transaction, TradeOffer, TxType } from './types';
 
 export class GameError extends Error {
@@ -36,7 +37,7 @@ export function getPlayer(s: GameState, id: string): Player {
 export const activePlayers = (s: GameState) => s.players.filter(p => !p.bankrupt);
 export const currentPlayer = (s: GameState) => s.players[s.turn];
 export const entityName = (s: GameState, e: EntityId) =>
-  e === 'bank' ? 'Bank' : e === 'pot' ? 'Free Parking' : getPlayer(s, e).name;
+  e === 'bank' ? 'Bank' : e === 'pot' ? board().pot : getPlayer(s, e).name;
 
 /* ───────────── DiceManager ───────────── */
 export const rollDie = (rng: () => number) => 1 + Math.floor(rng() * 6);
@@ -144,7 +145,7 @@ export function calcRent(s: GameState, tileId: number, diceTotal: number, opts: 
   const owner = ps.owner;
   if (t.kind === 'property') {
     if (ps.houses > 0) return t.rent![ps.houses];
-    return t.rent![0] * (ownsGroup(s, owner, t.group!) ? 2 : 1);
+    return t.rent![0] * (s.rules.fullSetDoubleRent !== false && ownsGroup(s, owner, t.group!) ? 2 : 1);
   }
   const groupTiles = GROUP_BY_ID[t.group!].tiles;
   const n = groupTiles.filter(g => s.props[g].owner === owner).length;
@@ -267,8 +268,8 @@ export function validateTrade(s: GameState, o: TradeOffer): string | null {
   for (const t of o.getProps) if (s.props[t]?.owner !== b.id) return `${b.name} does not own ${TILES[t].name}`;
   for (const t of [...o.giveProps, ...o.getProps]) if (groupHasBuildings(s, TILES[t].group!)) return `Sell buildings in the ${groupOf(t).name} group before trading`;
   if (o.giveCash < 0 || o.getCash < 0 || !Number.isInteger(o.giveCash) || !Number.isInteger(o.getCash)) return 'Invalid cash amount';
-  if (o.giveCash > a.cash) return `${a.name} does not have $${o.giveCash}`;
-  if (o.getCash > b.cash) return `${b.name} does not have $${o.getCash}`;
+  if (o.giveCash > a.cash) return `${a.name} does not have ${cash(o.giveCash)}`;
+  if (o.getCash > b.cash) return `${b.name} does not have ${cash(o.getCash)}`;
   if (o.giveJailCards > a.jailCards.length || o.getJailCards > b.jailCards.length) return 'Not enough Get Out of Jail Free cards';
   return null;
 }

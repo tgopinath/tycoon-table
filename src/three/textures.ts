@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GROUP_BY_ID, TILES } from '../engine/data/board';
+import { board } from '../engine/data/boards';
 import { BAND, C, S, tileGeom } from './layout';
 
 const canvas = (w: number, h: number) => {
@@ -55,10 +56,13 @@ export function boardTexture(): THREE.CanvasTexture {
   road(80, 160); ctx.strokeStyle = '#6b6f78'; ctx.lineWidth = 64; ctx.stroke();
   road(80, 160); ctx.strokeStyle = '#8a8e97'; ctx.lineWidth = 54; ctx.stroke();
   road(80, 160); ctx.setLineDash([26, 26]); ctx.strokeStyle = '#f5f1e4'; ctx.lineWidth = 5; ctx.stroke(); ctx.setLineDash([]);
+  if (board().centre === 'rangoli') rangoli(ctx, o + inner * 0.76, o + inner * 0.64);
+  else {
   // pond
   ctx.fillStyle = '#5cc3e8';
   ctx.beginPath(); ctx.ellipse(o + inner * 0.78, o + inner * 0.62, 120, 80, -0.4, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = '#ffffff88'; ctx.lineWidth = 6; ctx.stroke();
+  }
   // trees
   for (let i = 0; i < 70; i++) {
     const x = o + 140 + r() * (inner - 280), y = o + 140 + r() * (inner - 280);
@@ -75,15 +79,15 @@ export function boardTexture(): THREE.CanvasTexture {
     ctx.fillStyle = color; ctx.font = `800 26px ${FONT}`; ctx.textAlign = 'center'; ctx.fillText(label, 0, 135);
     ctx.restore();
   };
-  slot(-2.6, 2.3, 'CHANCE', '#E76F1E');
-  slot(2.6, 2.3, 'COMMUNITY CHEST', '#138A8A');
+  slot(-2.6, 2.3, board().print.chance, '#E76F1E');
+  slot(2.6, 2.3, board().print.community.join(' '), '#138A8A');
   // logo plaque
   ctx.save(); ctx.translate(N / 2, N / 2 - 30);
   ctx.fillStyle = '#12355b'; ctx.strokeStyle = '#E8C268'; ctx.lineWidth = 10;
   ctx.beginPath(); ctx.roundRect(-330, -95, 660, 190, 40); ctx.fill(); ctx.stroke();
   ctx.fillStyle = '#F6D57A'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = `900 112px ${FONT}`; ctx.fillText('TYCOON', 0, -12);
-  ctx.font = `700 34px ${FONT}`; ctx.fillStyle = '#ffffffcc'; ctx.fillText('T  A  B  L  E', 0, 62);
+  ctx.font = `900 112px ${FONT}`; ctx.fillText(board().print.plaque[0], 0, -12);
+  ctx.font = `700 34px ${FONT}`; ctx.fillStyle = '#ffffffcc'; ctx.fillText(board().print.plaque[1], 0, 62);
   ctx.restore();
 
   for (let i = 0; i < 40; i++) drawTile(ctx, i, k);
@@ -92,6 +96,24 @@ export function boardTexture(): THREE.CanvasTexture {
   ctx.strokeRect(3, 3, N - 6, N - 6);
   ctx.strokeRect(o, o, inner, inner);
   return tex(c);
+}
+
+/** A simple petal rangoli (India board centre). */
+function rangoli(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.save(); ctx.translate(x, y);
+  const rings: [number, number, string][] = [[150, 16, '#F2A007'], [112, 12, '#D2452B'], [76, 8, '#E86A92'], [42, 6, '#14A3A3']];
+  ctx.fillStyle = '#fff8e8'; ctx.beginPath(); ctx.arc(0, 0, 170, 0, Math.PI * 2); ctx.fill();
+  for (const [r, n, col] of rings) {
+    ctx.fillStyle = col;
+    for (let k = 0; k < n; k++) {
+      ctx.save(); ctx.rotate((k / n) * Math.PI * 2);
+      ctx.beginPath(); ctx.ellipse(0, -r + 18, 14, 30, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+  }
+  ctx.fillStyle = '#7A4E9C'; ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#ffffffcc'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(0, 0, 170, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
 }
 
 function drawTile(ctx: CanvasRenderingContext2D, i: number, k: number) {
@@ -117,7 +139,7 @@ function drawTile(ctx: CanvasRenderingContext2D, i: number, k: number) {
   const icon = (e: string, y: number, size = 64) => { ctx.font = `${size}px "Apple Color Emoji","Segoe UI Emoji",sans-serif`; ctx.fillText(e, 0, y); };
   const price = (p: number) => {
     ctx.fillStyle = INK; ctx.beginPath(); ctx.roundRect(-44, d / 2 - 44, 88, 34, 17); ctx.fill();
-    ctx.font = `800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(`$${p}`, 0, d / 2 - 26);
+    ctx.font = `800 24px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(`${board().currency.symbol}${p}`, 0, d / 2 - 26);
   };
   if (g.corner) {
     ctx.rotate(Math.PI / 4 * (i === 0 || i === 20 ? -1 : 1) * 0);
@@ -141,13 +163,13 @@ function drawTile(ctx: CanvasRenderingContext2D, i: number, k: number) {
     name(t.name, -d / 2 + 34); icon(i === 12 ? '⚡' : '🚰', 28, 76); price(t.price!);
   } else if (t.kind === 'chance') {
     ctx.fillStyle = '#E76F1E'; ctx.font = `900 120px ${FONT}`; ctx.fillText('?', 0, 10);
-    ctx.fillStyle = INK; name('Chance', -d / 2 + 30, 30);
+    ctx.fillStyle = INK; name(board().print.chance, -d / 2 + 30, 30);
   } else if (t.kind === 'community') {
-    name('Community Chest', -d / 2 + 34); icon('🧰', 40, 76);
+    name(board().print.community.join(' '), -d / 2 + 34); icon(board().print.communityIcon, 40, 76);
   } else if (t.kind === 'tax') {
     name(t.name, -d / 2 + 34); icon(i === 4 ? '💰' : '💎', 26, 72);
     ctx.fillStyle = '#c0392b'; ctx.beginPath(); ctx.roundRect(-58, d / 2 - 44, 116, 34, 17); ctx.fill();
-    ctx.font = `800 22px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(`PAY $${t.tax}`, 0, d / 2 - 26);
+    ctx.font = `800 22px ${FONT}`; ctx.fillStyle = '#fff'; ctx.fillText(`PAY ${board().currency.symbol}${t.tax}`, 0, d / 2 - 26);
   }
   ctx.restore();
 }
@@ -157,8 +179,8 @@ function drawCorner(ctx: CanvasRenderingContext2D, i: number, w: number) {
   ctx.rotate(-Math.PI / 4);
   ctx.textAlign = 'center'; ctx.fillStyle = INK;
   if (i === 0) {
-    ctx.fillStyle = '#D7263D'; ctx.font = `900 70px ${FONT}`; ctx.fillText('START', 0, -20);
-    ctx.fillStyle = INK; ctx.font = `700 22px ${FONT}`; ctx.fillText('COLLECT SALARY', 0, 30);
+    ctx.fillStyle = '#D7263D'; ctx.font = `900 70px ${FONT}`; ctx.fillText(board().print.start, 0, -20);
+    ctx.fillStyle = INK; ctx.font = `700 22px ${FONT}`; ctx.fillText(board().print.salary, 0, 30);
     ctx.fillStyle = '#D7263D';
     ctx.beginPath(); ctx.moveTo(-90, 80); ctx.lineTo(60, 80); ctx.lineTo(60, 60); ctx.lineTo(110, 95); ctx.lineTo(60, 130); ctx.lineTo(60, 110); ctx.lineTo(-90, 110); ctx.fill();
   } else if (i === 10) {
@@ -175,8 +197,8 @@ function drawCorner(ctx: CanvasRenderingContext2D, i: number, w: number) {
     ctx.save(); ctx.translate(-w * 0.32, -w * 0.05); ctx.rotate(Math.PI / 2); ctx.fillText('JUST', 0, 0); ctx.restore();
     ctx.fillText('VISITING', w * 0.1, w * 0.38);
   } else if (i === 20) {
-    ctx.font = `92px "Apple Color Emoji","Segoe UI Emoji",sans-serif`; ctx.fillText('🚗', 0, 10);
-    ctx.font = `900 30px ${FONT}`; ctx.fillText('FREE', 0, -70); ctx.fillText('PARKING', 0, 95);
+    ctx.font = `92px "Apple Color Emoji","Segoe UI Emoji",sans-serif`; ctx.fillText(board().print.parkingIcon, 0, 10);
+    ctx.font = `900 30px ${FONT}`; ctx.fillText(board().print.parking[0], 0, -70); ctx.fillText(board().print.parking[1], 0, 95);
   } else if (i === 30) {
     ctx.font = `92px "Apple Color Emoji","Segoe UI Emoji",sans-serif`; ctx.fillText('👮', 0, 10);
     ctx.font = `900 30px ${FONT}`; ctx.fillText('GO TO', 0, -70); ctx.fillText('JAIL', 0, 95);
@@ -279,8 +301,8 @@ export function cardBack(deck: 'chance' | 'community'): THREE.CanvasTexture {
   ctx.fillStyle = col; ctx.fillRect(0, 0, 384, 256);
   ctx.strokeStyle = '#ffffffcc'; ctx.lineWidth = 8; ctx.strokeRect(14, 14, 356, 228);
   ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  if (deck === 'chance') { ctx.font = `900 130px ${FONT}`; ctx.fillText('?', 192, 110); ctx.font = `800 34px ${FONT}`; ctx.fillText('CHANCE', 192, 205); }
-  else { ctx.font = `800 40px ${FONT}`; ctx.fillText('COMMUNITY', 192, 105); ctx.fillText('CHEST', 192, 155); }
+  if (deck === 'chance') { ctx.font = `900 130px ${FONT}`; ctx.fillText('?', 192, 110); ctx.font = `800 34px ${FONT}`; ctx.fillText(board().print.chance, 192, 205); }
+  else { ctx.font = `800 40px ${FONT}`; ctx.fillText(board().print.community[0], 192, 105); ctx.fillText(board().print.community[1], 192, 155); }
   return tex(c);
 }
 

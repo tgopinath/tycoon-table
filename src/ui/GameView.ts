@@ -1,15 +1,31 @@
-import { decide } from '../engine/AIManager';
+import { decide, safeAction } from '../engine/AIManager';
 import { GROUP_BY_ID, GROUPS, RAIL_RENT, TILES } from '../engine/data/board';
 import { CARD_BY_ID, DECK_TITLE } from '../engine/data/cards';
 import { PERSONALITIES, TOKEN_BY_ID } from '../engine/data/rules';
 import type { GameEngine } from '../engine/GameEngine';
 import * as M from '../engine/managers';
-import type { Action, GameEvent, PayPrompt, Player, Prompt, TradeOffer } from '../engine/types';
+import type { Action, GameEvent, GameState, PayPrompt, Player, Prompt, TradeOffer } from '../engine/types';
+import { EMOTES } from '../net/room';
 import { sound } from '../audio/Sound';
 import type { BoardScene } from '../three/BoardScene';
 import { $, $$, esc, fmtTime, money, saveGame, saveSettings, type Settings, toast } from './util';
 import { settingsModal } from './screens';
 import { btEvents, btGameOver } from '../baniantree';
+import { board } from '../engine/data/boards';
+
+/** Online play: how this device talks to the room. */
+export interface NetLink {
+  role: 'host' | 'guest';
+  uid: string;
+  code: string;
+  /** guest → host */
+  send(a: Action): void;
+  /** host → everyone */
+  publish(s: GameState, evs: GameEvent[]): void;
+  emote(e: string): void;
+  isOnline(uid: string): boolean;
+  leave(): void;
+}
 
 type PanelModal = 'build' | 'mortgage' | 'trade' | 'history' | 'jail' | 'pause' | 'portfolio' | 'tile' | 'settings' | 'confirmEnd';
 const DENOMS = [500, 100, 50, 20, 10, 5, 1];
@@ -33,7 +49,71 @@ export class GameView {
   private set rightOpen(v: boolean) { this.settings.rightPanel = v; saveSettings(this.settings); }
 
   constructor(private e: GameEngine, private scene: BoardScene, private settings: Settings,
-    private cb: { exit(): void; finished(): void; applySettings(s: Settings): void }) {}
+    private cb: { exit(): void; finished(): void; applySettings(s: Settings): void }, private net: NetLink | null = null) {}
+
+  /** A player whose decisions are made on this device. */
+  isLocal(p: Player) { return !p.isAI && (!this.net || p.uid === this.net.uid); }
+  private get saves() { return this.s.mode !== 'online'; }
+  private save() { if (this.saves) saveGame(this.s); }
+
+  /* ───────────── online ───────────── */
+  private inbox: Action[] = [];
+  /** Host: an action from a guest. Only accepted for seats that guest controls. */
+  remoteAction(by: string, a: Action) {
+    if (this.net?.role !== 'host' || a.type === 'endGame') return;
+    const pid = 'playerId' in a ? a.playerId : null;
+    if (!pid || this.s.players.find(p => p.id === pid)?.uid !== by) return;
+    this.inbox.push(a);
+    void this.pump();
+  }
+  private async pump() {
+    while (!this.busy && this.inbox.length) await this.act(this.inbox.shift()!, true);
+  }
+  private remote: Promise<void> = Promise.resolve();
+  /** Guest: a new state from the host, with the events to animate. */
+  remoteState(st: GameState, evs: GameEvent[]) {
+    this.remote = this.remote.then(async () => {
+      if (st.version < this.s.version) return;
+      const fresh = st.version > this.s.version;
+      this.e.s = st;
+      if (!fresh) { this.render(); this.syncPrompt(); return; }
+      if (this.modal?.startsWith('prompt:')) this.closeModal();
+      this.busy = true;
+      this.render();
+      try { await this.playEvents(evs); } finally { this.busy = false; }
+      this.render();
+      this.refreshLanded();
+      if (this.s.phase === 'over') { this.finish(); return; }
+      const panel = this.modal?.match(/^panel:(build|mortgage)$/)?.[1] as PanelModal | undefined;
+      if (panel) this.openPanel(panel);
+      this.syncPrompt();
+      this.actorSince = Date.now();
+    });
+  }
+  showEmote(by: string, e: string) {
+    const p = this.s.players.find(x => x.uid === by);
+    if (!p || !EMOTES.includes(e)) return;
+    sound.play('click');
+    const host = $('#emote-float');
+    if (!host) return;
+    const el = document.createElement('div');
+    el.className = 'emote-bubble';
+    el.style.setProperty('--pc', p.color);
+    el.innerHTML = `<b>${e}</b><small>${icon(p)} ${esc(p.name)}</small>`;
+    host.appendChild(el);
+    setTimeout(() => el.remove(), 2600);
+  }
+  private lastEmote = 0;
+
+  /* ───────────── turn timer ───────────── */
+  private actorSince = Date.now();
+  private lastActorKey = '';
+  private timerLeft(): number | null {
+    const sec = this.s.rules.turnTimerSec;
+    const actor = this.e.actor;
+    if (!sec || !actor || actor.isAI || this.s.phase === 'over') return null;
+    return Math.max(0, sec - Math.floor((Date.now() - this.actorSince) / 1000));
+  }
 
   get s() { return this.e.s; }
 
@@ -70,6 +150,7 @@ export class GameView {
   /* ───────────── controller ───────────── */
   async act(a: Action, fromAI = false): Promise<boolean> {
     if (this.busy) return false;
+    if (this.net?.role === 'guest') { this.net.send(a); return true; }
     const head = this.e.head;
     const r = this.e.dispatch(a);
     if (!r.ok) {
@@ -80,14 +161,16 @@ export class GameView {
     this.busy = true;
     this.render();
     const evs = this.e.drainEvents();
-    btEvents(this.s, evs, a, head);
+    if (this.net?.role === 'host') this.net.publish(this.s, evs);
+    btEvents(this.s, evs, a, head, this.net?.uid);
     try { await this.playEvents(evs); } finally { this.busy = false; }
-    saveGame(this.s);
+    this.save();
     this.render();
     this.refreshLanded();
     if (this.s.phase === 'over') { this.finish(); return true; }
     this.syncPrompt();
     this.schedule();
+    void this.pump();
     return true;
   }
 
@@ -155,11 +238,11 @@ export class GameView {
     this.aiTimer = null;
     if (this.paused || this.busy || this.s.phase === 'over') return;
     const actor = this.e.actor;
-    if (!actor?.isAI) return;
+    if (!actor?.isAI || this.net?.role === 'guest') return;
     const version = this.s.version;
     this.aiTimer = window.setTimeout(async () => {
       if (this.s.version !== version || this.paused) return;
-      const a = decide(this.s, actor.id);
+      const a = decide(this.s, actor.id, this.e.random);
       if (a && await this.act(a, true)) return;
       // Fallbacks so an AI can never stall the game.
       const h = this.e.head;
@@ -171,7 +254,21 @@ export class GameView {
   }
 
   private onTick() {
-    if (this.paused || this.s.phase === 'over') return;
+    if (this.s.phase === 'over') return;
+    const actor = this.e.actor;
+    const key = `${this.s.version}:${actor?.id}`;
+    if (key !== this.lastActorKey) { this.lastActorKey = key; this.actorSince = Date.now(); }
+    const left = this.timerLeft();
+    const tEl = $('#h-timer');
+    if (tEl) { tEl.hidden = left === null; tEl.textContent = left === null ? '' : `⏱ ${left}s`; tEl.classList.toggle('bad', left !== null && left <= 5); }
+    // The host (or this device, offline) plays a safe move when time runs out or an online player has dropped.
+    const authority = !this.net || this.net.role === 'host';
+    const dropped = !!(this.net && actor?.uid && !actor.isAI && actor.uid !== this.net.uid && !this.net.isOnline(actor.uid) && Date.now() - this.actorSince > 4000);
+    if (authority && !this.busy && actor && !actor.isAI && ((left === 0 && !this.paused) || dropped)) {
+      const a = safeAction(this.s, actor.id);
+      if (a) { if (left === 0) toast(`⏱ Time's up for ${esc(actor.name)} — playing a safe move`, 'info', 1800); this.closeModal(); void this.act(a, true); }
+    }
+    if (this.paused) return;
     this.s.elapsedMs += 1000;
     const el = $('#h-time');
     if (el) {
@@ -179,13 +276,13 @@ export class GameView {
       el.textContent = lim ? fmtTime(Math.max(0, lim - this.s.elapsedMs)) : fmtTime(this.s.elapsedMs);
       el.classList.toggle('bad', this.e.timeUp);
     }
-    if (this.s.elapsedMs % 10000 === 0) saveGame(this.s);
+    if (this.s.elapsedMs % 10000 === 0) this.save();
   }
 
   private finish() {
     this.closeModal();
     const winner = this.e.ranking()[0].p;
-    btGameOver(this.e);
+    btGameOver(this.e, this.net?.uid);
     sound.play('victory');
     this.scene.celebrate(winner.id).then(() => this.cb.finished());
   }
@@ -199,9 +296,11 @@ export class GameView {
       <div class="stat"><small>${this.s.rules.timeLimitMin ? 'Time left' : 'Time'}</small><b id="h-time">0:00</b></div>
       <div class="top-players" id="h-players"></div>
       <div class="turnchip" id="h-turn"></div>
+      <div class="stat timer" id="h-timer" hidden></div>
       <div class="top-actions">
         <button class="icon tg-btn" data-ui="left" title="Players &amp; portfolio" aria-label="Players and portfolio">👥</button>
         <button class="icon tg-btn" data-ui="right" title="Activity &amp; property info" aria-label="Activity and property info">📜</button>
+        ${this.net ? `<button class="icon" data-ui="emotes" title="Quick emotes" aria-label="Quick emotes">💬</button>` : ''}
         <button class="icon" data-ui="history" title="Transaction history">🧾</button>
         <button class="icon" data-ui="settings" title="Settings">⚙️</button>
         <button class="icon" data-ui="pause" title="Pause">⏸</button>
@@ -219,6 +318,8 @@ export class GameView {
       <button class="icon" data-ui="cam-c" title="Recenter on the active player" aria-label="Recenter">⌖</button>
     </div>
     <div class="tile-tip" id="tile-tip" hidden></div>
+    <div class="emote-float" id="emote-float"></div>
+    ${this.net ? `<div class="emote-bar" id="emote-bar" hidden>${EMOTES.map(e => `<button data-ui="emote" data-e="${e}">${e}</button>`).join('')}</div>` : ''}
     <div class="dice-badge" id="dice-badge" hidden></div>
     <footer class="actions" id="p-actions"></footer>
     <div class="scrim" id="scrim"></div>`;
@@ -228,7 +329,7 @@ export class GameView {
     const s = this.s;
     const cur = M.currentPlayer(s);
     $('#h-round').textContent = String(s.round);
-    $('#h-turn').innerHTML = `${chip(cur)}<small>${cur.isAI ? 'AI' : 'Your turn'}</small>`;
+    $('#h-turn').innerHTML = `${chip(cur)}<small>${cur.isAI ? 'AI' : this.isLocal(cur) ? 'Your turn' : 'Online'}</small>`;
     $('#h-turn').style.setProperty('--pc', cur.color);
     $('#p-left').innerHTML = `<button class="panel-x" data-ui="left" aria-label="Close panel">✕ Close</button>${this.leftPanel()}`;
     $('#p-right').innerHTML = `<button class="panel-x" data-ui="right" aria-label="Close panel">✕ Close</button>${this.rightPanel()}`;
@@ -278,7 +379,7 @@ export class GameView {
         <b data-cash="${p.id}">${p.bankrupt ? 'Bankrupt' : money(this.shownCash.get(p.id) ?? p.cash)}</b>
         <small>${M.ownedTiles(s, p.id).length} props${p.inJail ? ' · 🔒' : ''}</small></button>`).join('')}
       <div class="bank-line"><span>🏦 Bank supply</span><span>🏠 ${s.housesLeft} · 🏨 ${s.hotelsLeft}</span></div>
-      ${s.rules.freeParkingPot ? `<div class="bank-line"><span>🅿️ Free Parking pot</span><b>${money(s.pot)}</b></div>` : ''}
+      ${s.rules.freeParkingPot ? `<div class="bank-line"><span>🅿️ ${esc(board().pot)}</span><b>${money(s.pot)}</b></div>` : ''}
     </section>`;
   }
 
@@ -329,8 +430,8 @@ export class GameView {
       const desc: Record<string, string> = {
         start: `Collect ${money(s.rules.salary)} salary every time you pass.`, jail: 'Just visiting — or serving time.',
         parking: s.rules.freeParkingPot ? `Land here to win the jackpot (${money(s.pot)}).` : 'A free resting spot.',
-        gotojail: 'Go directly to Jail.', chance: 'Draw a Chance card.', community: 'Draw a Community Chest card.',
-        tax: `Pay ${money(t.tax ?? 0)} to the ${s.rules.freeParkingPot ? 'Free Parking pot' : 'bank'}.`,
+        gotojail: 'Go directly to Jail.', chance: `Draw a ${DECK_TITLE.chance} card.`, community: `Draw a ${DECK_TITLE.community} card.`,
+        tax: `Pay ${money(t.tax ?? 0)} to the ${s.rules.freeParkingPot ? board().pot : 'bank'}.`,
       };
       return `<h4>${esc(t.name)}</h4><p class="muted sm">${desc[t.kind] ?? ''}</p>`;
     }
@@ -359,11 +460,11 @@ export class GameView {
     const spec: Record<string, [string, string, string]> = {
       start: ['🏁', '#D7263D', `Collect ${money(s.rules.salary)} salary every time you pass Start.${s.rules.doubleSalaryOnStart ? ` Land exactly here for ${money(s.rules.salary * 2)}.` : ''}`],
       jail: ['🔒', '#F08A24', `Just visiting — or serving time. Leave by rolling doubles, paying ${money(s.rules.bail)} bail, or using a Get Out of Jail Free card.`],
-      parking: ['🅿️', '#1F9D55', s.rules.freeParkingPot ? `Land here to win the Free Parking jackpot — currently ${money(s.pot)}.` : 'A free resting spot. Nothing happens here.'],
+      parking: ['🅿️', '#1F9D55', s.rules.freeParkingPot ? `Land here to win the ${board().pot} jackpot — currently ${money(s.pot)}.` : 'A free resting spot. Nothing happens here.'],
       gotojail: ['🚔', '#2A4BA0', 'Go directly to Jail. Do not pass Start, do not collect salary.'],
-      chance: ['❓', '#E76F1E', 'Draw a Chance card: it may reward you, fine you or move you.'],
-      community: ['🧰', '#138A8A', 'Draw a Community Chest card: rewards, fees and surprises.'],
-      tax: [i === 4 ? '💰' : '💎', '#7A3E9D', `Pay ${money(t.tax ?? 0)} to the ${s.rules.freeParkingPot ? 'Free Parking pot' : 'bank'}.`],
+      chance: ['❓', '#E76F1E', `Draw a ${DECK_TITLE.chance} card: it may reward you, fine you or move you.`],
+      community: ['🧰', '#138A8A', `Draw a ${DECK_TITLE.community} card: rewards, fees and surprises.`],
+      tax: [i === 4 ? '💰' : '💎', '#7A3E9D', `Pay ${money(t.tax ?? 0)} to the ${s.rules.freeParkingPot ? board().pot : 'bank'}.`],
     };
     const [ico, col, text] = spec[t.kind] ?? ['📍', '#555', ''];
     return `<div class="deed spot" style="--gc:${col}">
@@ -385,8 +486,8 @@ export class GameView {
     }
     const map: Record<string, { tone: string; text: string }> = {
       tax: { tone: 'due', text: `Tax due · ${money(t.tax ?? 0)}` },
-      chance: { tone: 'info', text: 'Drawing a Chance card' },
-      community: { tone: 'info', text: 'Drawing a Community Chest card' },
+      chance: { tone: 'info', text: `Drawing a ${DECK_TITLE.chance} card` },
+      community: { tone: 'info', text: `Drawing a ${DECK_TITLE.community} card` },
       gotojail: { tone: 'due', text: 'Off to Jail!' },
       jail: { tone: 'info', text: p.inJail ? 'In Jail' : 'Just visiting' },
       parking: { tone: 'mine', text: s.rules.freeParkingPot && s.pot ? `Jackpot · ${money(s.pot)}` : 'Free rest stop' },
@@ -466,18 +567,19 @@ export class GameView {
 
   private canHumanManage() {
     const cur = M.currentPlayer(this.s);
-    return !this.busy && !cur.isAI && !this.e.head && this.s.phase !== 'over';
+    return !this.busy && this.isLocal(cur) && !this.e.head && this.s.phase !== 'over';
   }
 
   private actionBar() {
     const s = this.s, cur = M.currentPlayer(s), h = this.e.head;
     if (s.phase === 'over') return '';
-    if (cur.isAI && !(h && !M.getPlayer(s, h.playerId).isAI)) {
-      return `<div class="ai-wait" style="--pc:${cur.color}"><span class="spin">${icon(cur)}</span> ${esc(cur.name)} is playing… <small>${PERSONALITIES[cur.personality!].label}</small></div>`;
+    if (!this.isLocal(cur) && !(h && this.isLocal(M.getPlayer(s, h.playerId)))) {
+      const w = h ? M.getPlayer(s, h.playerId) : cur;
+      return `<div class="ai-wait" style="--pc:${w.color}"><span class="spin">${icon(w)}</span> ${esc(w.name)} is ${h && w !== cur ? 'deciding' : 'playing'}… <small>${w.isAI ? PERSONALITIES[w.personality!].label : 'on their device'}</small></div>`;
     }
     const manage = this.canHumanManage();
     const canRoll = manage && s.phase === 'roll';
-    const canBuy = !this.busy && h?.kind === 'buy' && !M.getPlayer(s, h.playerId).isAI;
+    const canBuy = !this.busy && h?.kind === 'buy' && this.isLocal(M.getPlayer(s, h.playerId));
     const jail = manage && cur.inJail && !s.rolledThisTurn;
     const btn = (ui: string, label: string, ico: string, on: boolean, cls = '') =>
       `<button class="abtn ${cls}" data-ui="${ui}" ${on ? '' : 'disabled'}><span>${ico}</span>${label}</button>`;
@@ -538,7 +640,7 @@ export class GameView {
 
   private turnBanner(p: Player) {
     const human = this.s.players.filter(x => !x.isAI && !x.bankrupt).length;
-    toast(`${icon(p)} Turn → <b>${esc(p.name)}</b>${!p.isAI && human > 1 ? ' — pass the device' : ''}`, 'info', 1800);
+    toast(`${icon(p)} Turn → <b>${esc(p.name)}</b>${!this.net && !p.isAI && human > 1 ? ' — pass the device' : this.net && this.isLocal(p) ? ' — your turn!' : ''}`, 'info', 1800);
   }
 
   private txToast(tx: { sender: string; receiver: string; amount: number; reason: string }) {
@@ -572,6 +674,14 @@ export class GameView {
       case 'pause': this.openPanel('pause'); break;
       case 'portfolio': this.portfolioPid = b.dataset.pid!; this.openPanel('portfolio'); break;
       case 'tile': this.selectTile(Number(b.dataset.tile)); break;
+      case 'emotes': { const bar = $('#emote-bar'); if (bar) bar.hidden = !bar.hidden; break; }
+      case 'emote': {
+        if (Date.now() - this.lastEmote < 1500) break;
+        this.lastEmote = Date.now();
+        this.net?.emote(b.dataset.e!);
+        const bar = $('#emote-bar'); if (bar) bar.hidden = true;
+        break;
+      }
       case 'coachoff': this.coachOff = true; this.renderCoach(); break;
       case 'left': this.leftOpen = !this.leftOpen; if (window.innerWidth < 900) this.rightOpen = false; this.render(); break;
       case 'right': this.rightOpen = !this.rightOpen; if (window.innerWidth < 900) this.leftOpen = false; this.render(); break;
@@ -589,7 +699,7 @@ export class GameView {
     if ((ev.target as HTMLElement).matches('input, select, textarea')) return;
     const cur = M.currentPlayer(this.s);
     if (ev.key === 'Escape') { if (this.modal?.startsWith('panel:')) this.closeModal(); else if (!this.modal) this.openPanel('pause'); return; }
-    if (this.modal || cur.isAI) return;
+    if (this.modal || !this.isLocal(cur)) return;
     if (ev.key === ' ' || ev.key === 'r') { ev.preventDefault(); this.act({ type: 'roll', playerId: cur.id }); }
     if (ev.key === 'e') this.act({ type: 'endTurn', playerId: cur.id });
   }
@@ -617,14 +727,14 @@ export class GameView {
     const h = this.e.head;
     if (!h) { if (this.modal?.startsWith('prompt:')) this.closeModal(); this.render(); return; }
     const actor = M.getPlayer(this.s, h.playerId);
-    if (actor.isAI) { if (this.modal?.startsWith('prompt:')) this.closeModal(); return; }
+    if (!this.isLocal(actor)) { if (this.modal?.startsWith('prompt:')) this.closeModal(); this.render(); return; }
     const key = `prompt:${h.id}:${h.kind === 'auction' ? h.playerId + h.highBid : ''}`;
     if (this.modal === key) return;
     this.renderPrompt(h, actor, key);
   }
 
   private who(p: Player) {
-    const humans = this.s.players.filter(x => !x.isAI && !x.bankrupt).length;
+    const humans = this.s.players.filter(x => this.isLocal(x) && !x.bankrupt).length;
     return humans > 1 ? `<div class="whose" style="--pc:${p.color}">${icon(p)} ${esc(p.name)}, it's your decision</div>` : '';
   }
 
@@ -650,7 +760,7 @@ export class GameView {
       case 'pay': this.payModal(h, p, key); break;
       case 'collect': {
         this.openModal(key, `${this.who(p)}
-          <div class="collect"><div class="big-coin">$</div>
+          <div class="collect"><div class="big-coin">${board().currency.symbol}</div>
           <h2>${esc(h.title)}</h2><p class="muted">${esc(h.reason)}</p>
           <div class="amount good">+${money(h.amount)}</div>
           <dl class="rows"><dt>From</dt><dd>${esc(M.entityName(s, h.from))}</dd><dt>Your balance</dt><dd>${money(p.cash)}</dd><dt>Balance after</dt><dd>${money(p.cash + h.amount)}</dd></dl>
@@ -882,16 +992,16 @@ export class GameView {
         return;
       }
       case 'pause': {
-        this.paused = true;
+        this.paused = !this.net;
         this.openModal(key, `<div class="notice"><div class="n-ico">⏸</div><h2>Game paused</h2>
-          <p class="muted">Round ${s.round} · ${fmtTime(s.elapsedMs)} played. Your game is saved automatically.</p>
+          <p class="muted">Round ${s.round} · ${fmtTime(s.elapsedMs)} played. ${this.net ? `Online room <b>${this.net.code}</b> keeps playing while this menu is open.` : 'Your game is saved automatically.'}</p>
           <div class="jail-actions"><button class="btn gold lg" data-b="resume">Resume</button>
           <button class="btn" data-b="settings">Settings</button>
-          <button class="btn" data-b="exit">Save &amp; exit to menu</button>
-          <button class="btn danger" data-b="end">End game now</button></div></div>`);
+          <button class="btn" data-b="exit">${this.net ? 'Leave the room' : 'Save &amp; exit to menu'}</button>
+          ${!this.net || this.net.role === 'host' ? '<button class="btn danger" data-b="end">End game now</button>' : ''}</div></div>`);
         this.bind('[data-b="resume"]', () => this.resume());
         this.bind('[data-b="settings"]', () => { this.paused = false; this.openPanel('settings'); this.paused = true; });
-        this.bind('[data-b="exit"]', () => { saveGame(s); this.cb.exit(); });
+        this.bind('[data-b="exit"]', () => { this.save(); this.net?.leave(); this.cb.exit(); });
         this.bind('[data-b="end"]', () => this.openPanel('confirmEnd'));
         this.modalEl.onclick = null;
         return;
@@ -939,7 +1049,7 @@ export class GameView {
       </div>
       <p class="warnline" ${err ? '' : 'hidden'}>${esc(err ?? '')}</p>
       <button class="btn gold lg" data-b="propose" ${err ? 'disabled' : ''}>Send offer to ${esc(them.name)}</button>
-      <p class="muted sm">${them.isAI ? `${esc(them.name)} (AI) will evaluate the offer immediately.` : `Pass the device to ${esc(them.name)} to review it.`}</p>`, 'wide');
+      <p class="muted sm">${them.isAI ? `${esc(them.name)} (AI) will evaluate the offer immediately.` : this.net ? `${esc(them.name)} reviews it on their device.` : `Pass the device to ${esc(them.name)} to review it.`}</p>`, 'wide');
     const m = this.modalEl;
     this.bind('[data-b="close"]', () => this.closeModal());
     this.bind('[data-to]', el => { this.tradeDraft = { ...d, to: el.dataset.to!, getProps: [], getCash: 0, getJailCards: 0 }; this.tradePanel(); });

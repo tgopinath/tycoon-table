@@ -7,13 +7,15 @@
     "test": "vitest run",
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "smoke": "node tools/smoke.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "firebase": "^12.19.0",
     "three": "^0.187.0"
   },
   "devDependencies": {

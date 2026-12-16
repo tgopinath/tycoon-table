@@ -155,3 +155,29 @@ export function tradeIdea(s: GameState, p: Player): TradeOffer | null {
   }
   return null;
 }
+
+/**
+ * The cautious move the game makes for a human whose turn timer ran out (or an online player who dropped):
+ * roll, end the turn, decline purchases, pass auctions, reject trades, and only raise funds when a debt is due.
+ */
+export function safeAction(s: GameState, pid: string): Action | null {
+  const p = M.getPlayer(s, pid);
+  if (p.bankrupt || s.phase === 'over') return null;
+  const h = s.queue[0];
+  if (h) {
+    if (h.playerId !== pid) return null;
+    const base = { playerId: pid, promptId: h.id };
+    switch (h.kind) {
+      case 'buy': return { type: 'decline', ...base };
+      case 'auction': return { type: 'pass', ...base };
+      case 'trade': return { type: 'respondTrade', ...base, accept: false };
+      case 'pay': return p.cash >= h.amount ? { type: 'confirm', ...base } : raiseFunds(s, p) ?? { type: 'bankrupt', ...base };
+      case 'choose': return decidePrompt(s, p, h);
+      default: return { type: 'confirm', ...base };
+    }
+  }
+  if (M.currentPlayer(s).id !== pid) return null;
+  if (s.phase === 'roll') return { type: 'roll', playerId: pid };
+  if (s.phase === 'end') return { type: 'endTurn', playerId: pid };
+  return null;
+}
