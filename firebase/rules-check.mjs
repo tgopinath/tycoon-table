@@ -1,7 +1,7 @@
 // Rules checks for the tycoonTable RTDB block (leaderboard + room chat), run against the Firebase emulator.
 // Needs Java 21+ and, in a scratch folder: npm i firebase-tools @firebase/rules-unit-testing firebase
 // Put {"rules":{"tycoonTable": <block from tycoon-table.rules.json>}} in rules.json next to this file, then:
-//   npx firebase emulators:exec --project demo-tt --only database "node rules.test.mjs"   (database emulator on port 9123)
+//   npx firebase emulators:exec --project demo-tt --only database "node rules-check.mjs"   (database emulator on port 9123)
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
 import { readFileSync } from 'node:fs';
 import { ref, set, get, update, remove, query, orderByChild, limitToLast, push } from 'firebase/database';
