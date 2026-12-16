@@ -6,7 +6,8 @@
      seats/<uid> { name, token, skin, at, online }                       each player writes their own
      state    { json, events, v }                                        host only
      actions/<push> { by, a, at }                                        seated players add, host consumes
-     emotes/<push>  { by, e, at }                                        seated players add            */
+     emotes/<push>  { by, e, at }                                        seated players add
+     chat/<push>    { by, t, at }                                        seated players add (text, ≤ 120)  */
 import type { GameConfig, PlayerConfig } from '../engine/GameEngine';
 import type { Action, GameEvent, GameState, SkinId, TokenId } from '../engine/types';
 import type { BoardId } from '../engine/data/boards';
@@ -16,6 +17,10 @@ export interface Seat { name: string; token: TokenId; skin?: SkinId; at: number;
 export interface RoomMeta { host: string; status: 'lobby' | 'playing' | 'over'; created: number; board: BoardId; rules: string; ai: string }
 export const EMOTES = ['👋', '👍', '😂', '😮', '😬', '😡', '🎉', '🤝', '💸', '🏠', '🔥', '🙏'];
 export const MAX_SEATS = 6;
+export const CHAT_MAX = 120;
+/** Chat text: single line, no control characters, ≤ CHAT_MAX. Empty string means nothing to send. */
+export const cleanChat = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, CHAT_MAX);
+export interface ChatMsg { by: string; t: string; at: number }
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const normCode = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
 const COLORS = ['#E63946', '#3A86FF', '#2EC4B6', '#FFB703', '#9B5DE5', '#FB5607'];
@@ -125,6 +130,21 @@ export class Room {
       if (!x || x.at < this.joinedAt - 2000) { if (this.isHost) void this.t.remove(this.p(`emotes/${k}`)); return; }
       cb(x.by, x.e);
       if (this.isHost) setTimeout(() => void this.t.remove(this.p(`emotes/${k}`)), 15000);
+    }));
+  }
+  chat(text: string) {
+    const t = cleanChat(text);
+    if (t) void this.t.push(this.p('chat'), { by: this.uid, t, at: Date.now() });
+    return t;
+  }
+  /** Room chat. Messages from before you joined are skipped; the host trims old ones (keeps the last 60). */
+  onChat(cb: (m: ChatMsg) => void) {
+    const keys: string[] = [];
+    this.offs.push(this.t.onChildAdded(this.p('chat'), (k, v) => {
+      const x = v as ChatMsg | null;
+      if (this.isHost) { keys.push(k); while (keys.length > 60) void this.t.remove(this.p(`chat/${keys.shift()}`)); }
+      if (!x || typeof x.t !== 'string' || x.at < this.joinedAt - 2000) return;
+      cb({ by: x.by, t: cleanChat(x.t), at: x.at });
     }));
   }
   async finish() { if (this.isHost) await this.t.set(this.p('meta/status'), 'over').catch(() => {}); }

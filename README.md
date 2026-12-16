@@ -9,8 +9,8 @@ Live: https://tycoon-table.vercel.app
 - Five AI personalities (Conservative Investor, Aggressive Investor, Strategic Builder, Smart Trader, Balanced Player).
 - Two boards: **Classic City** (dollars) and **Bharat Yatra**, with Indian cities and localities from Chandni Chowk to Malabar Hill, its own group colours, a rangoli centre, *Kismat* and *Mohalla Fund* cards and prices in ₹.
 - **House rules** before every game: starting cash, auctions on/off, a jackpot pot for taxes and fines, double rent on full sets, even building, a turn timer (30/60/90 s, then the game plays a safe move), and game length by rounds or by time (ranked by net worth).
-- **Online rooms**: host a room, share the 5-character code, friends join on their own phones; AI players can fill empty seats. Quick emotes during the game.
-- **Daily challenge**: one seeded game a day vs 3 AI (same dice, cards and rivals for everyone), with a 7-day results table.
+- **Online rooms**: host a room, share the 5-character code, friends join on their own phones; AI players can fill empty seats. Room text chat and quick emotes during the game.
+- **Daily challenge**: one seeded game a day vs 3 AI (same dice, cards and rivals for everyone), with a 7-day results table and an opt-in **shared leaderboard** (today / yesterday): nickname only, a win ranks above any loss, then net worth.
 - **Daily login streak** unlocks cosmetic token finishes (Chrome, Gold, Glass, Neon, Onyx & gold). No ads, nothing to buy.
 - **Records** and the Baniantree account: inside games.baniantreee.com, wins post as the score, trophies are awarded, and stats, streak and finishes are cloud-saved.
 - Local pass-and-play for 2 to 6 players, a guided tutorial, and a layout that works down to phone width.
@@ -23,7 +23,7 @@ All names, places, card texts and branding in the game are original (real Indian
 ```sh
 npm install
 npm run dev        # Vite dev server
-npm test           # Vitest: engine, boards, house rules, daily seed, streak, online rooms (in-memory backend)
+npm test           # Vitest: engine, boards, house rules, daily seed, streak, online rooms, chat, leaderboard (in-memory backend)
 npm run typecheck
 npm run build      # static site in dist/ (vite.config.ts writes the precache list into dist/sw.js)
 node tools/smoke.mjs   # headless Chrome: full game vs AI on Bharat Yatra with house rules, daily, rewards, offline PWA
@@ -40,7 +40,9 @@ node tools/smoke.mjs   # headless Chrome: full game vs AI on Bharat Yatra with h
 
 ## Online rooms (Firebase)
 
-Online play uses the shared Firebase project **gopinath-apps**: anonymous sign-in plus the Realtime Database under `/tycoonTable`.
+Online play, room chat and the shared daily leaderboard use the shared Firebase project **gopinath-apps**: anonymous sign-in plus the Realtime Database under `/tycoonTable`.
+The leaderboard lives at `/tycoonTable/leaderboard/daily/<date>/<uid>`; it is opt-in (nothing is posted until the player turns it on and picks a nickname), each player can write only their own row, the rules only accept a better result than the stored one, cap net worth, reject a "win" that wasn't 1st place, and block extra fields. Scores are still reported by the client, so a determined cheater could post a fake result within those limits.
+Room chat (`rooms/<code>/chat`) accepts single-line messages up to 120 characters from seated players only; the host trims the history to the last 60.
 The host's device runs the rules engine (host-authoritative). It publishes a trimmed state snapshot plus the events to animate after every move; guests send their actions, and the host only accepts actions for seats that guest controls. A guest who drops is auto-played with safe moves; if the host leaves, the room closes.
 
 **The rules block is not deployed by this repo.** Until it is, the game shows "Online play isn't switched on yet" and everything else works.

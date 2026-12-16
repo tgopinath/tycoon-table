@@ -6,9 +6,11 @@ import { sound } from './audio/Sound';
 import { GameView, type NetLink } from './ui/GameView';
 import { hideScreen, howTo, mainMenu, results, settingsModal, setup } from './ui/screens';
 import { welcome } from './ui/screens';
-import { dailyScreen, onlineHub, onlineLobby, recordsScreen, rewardsScreen, streakToast, type OnlineProfile } from './ui/extra';
+import { dailyScreen, onlineHub, onlineLobby, recordsScreen, rewardsScreen, streakToast, type LbHooks, type OnlineProfile } from './ui/extra';
+import * as L from './net/leaderboard';
+import type { LbPrefs } from './net/leaderboard';
 import { btStats, btStreak, initBaniantree } from './baniantree';
-import { checkIn, dailyConfig, dailyInfo, dayKey, loadMeta, recordDaily, saveMeta } from './meta';
+import { checkIn, dailyConfig, dailyInfo, dayKey, loadMeta, recordDaily, saveMeta, type DailyResult } from './meta';
 import { $, clearGame, loadGame, loadSettings, saveGame, toast, type Settings } from './ui/util';
 import type { Room } from './net/room';
 import { OnlineUnavailable } from './net/transport';
@@ -74,7 +76,32 @@ function daily() {
   const d = dailyInfo();
   const saved = loadGame<GameState>();
   const resume = saved && saved.mode === 'daily' && saved.daily === d.date && saved.phase !== 'over' ? () => startGame(new GameEngine(saved)) : null;
-  dailyScreen(d, meta, { play: () => startNew(dailyConfig(d, meta.skin)), back: menu, resume });
+  dailyScreen(d, meta, { play: () => startNew(dailyConfig(d, meta.skin)), back: menu, resume, lb: lbHooks() });
+}
+
+/* ───────────── shared daily leaderboard (opt-in) ───────────── */
+async function lbNet() { return { t: (await net()).t, L }; }
+function lbHooks(): LbHooks {
+  const prefs = loadLbPrefsSync();
+  return {
+    prefs,
+    load: async date => { const { t, L } = await lbNet(); return L.topDaily(t, date); },
+    save: async p => {
+      const { t, L } = await lbNet();
+      const d = dailyInfo();
+      L.saveLbPrefs(p); Object.assign(prefs, p);
+      const mine = meta.daily[d.date];
+      if (p.optIn && mine) await L.submitDaily(t, d.date, p.name, d.board, mine);
+      if (!p.optIn) await L.removeMine(t, d.date).catch(() => {});
+    },
+  };
+}
+const loadLbPrefsSync = (): LbPrefs => L.loadLbPrefs();
+function postDaily(date: string, r: DailyResult) {
+  const p = loadLbPrefsSync();
+  if (!p.optIn || !navigator.onLine) return;
+  void lbNet().then(({ t, L }) => L.submitDaily(t, date, p.name, dailyInfo(date).board, r))
+    .then(ok => { if (ok) toast('🌍 Posted to the daily leaderboard', 'info', 2500); }).catch(() => {});
 }
 
 function startNew(cfg: GameConfig) {
@@ -103,7 +130,9 @@ function runGame(e: GameEngine, scene: BoardScene, net: NetLink | null) {
       if (e.s.mode === 'daily' && e.s.daily) {
         const place = rank.findIndex(r => !r.p.isAI) + 1;
         const me = rank[place - 1];
-        recordDaily(meta, e.s.daily, { won: place === 1, worth: me.worth, rounds: e.s.round, place });
+        const res: DailyResult = { won: place === 1, worth: me.worth, rounds: e.s.round, place };
+        recordDaily(meta, e.s.daily, res);
+        postDaily(e.s.daily, res);
         note = place === 1 ? '📅 Daily challenge won! Come back tomorrow for a new one.' : `📅 You finished #${place} in today’s challenge. Try again to climb.`;
       }
       if (net) {
@@ -197,6 +226,7 @@ function play(r: Room, e: GameEngine) {
     send: a => void r.send(a),
     publish: (s, evs) => void r.publish(s, evs).catch(() => toast('Connection problem: a move could not be sent', 'error')),
     emote: em => r.emote(em),
+    chat: t => { r.chat(t); },
     isOnline: uid => r.seats[uid]?.online !== false,
     leave: () => { void r.leave(); room = null; },
   };
@@ -205,6 +235,7 @@ function play(r: Room, e: GameEngine) {
     if (r.isHost) r.onAction((by, a) => view?.remoteAction(by, a));
     else r.onState((st, evs) => view?.remoteState(st, evs));
     r.onEmote((by, em) => view?.showEmote(by, em));
+    r.onChat(m => view?.showChat(m.by, m.t));
     let warned = false;
     r.watch(() => {
       if (!r.isHost && (!r.meta || r.meta.status === 'over') && view && view.s.phase !== 'over' && !warned) {

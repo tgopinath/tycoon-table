@@ -106,6 +106,14 @@ table { border-collapse: collapse; width: 100%; font-size: 14px; }
 th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
 .lb tr.win td { background: rgba(232, 194, 104, .14); }
+.lb tr.me td { font-weight: 800; box-shadow: inset 0 -2px 0 var(--gold); }
+.lb-shared { display: grid; gap: 10px; }
+.lb-shared .seg { display: flex; gap: 6px; }
+.lb-shared .seg .btn.on { background: var(--gold); color: var(--gold-ink); }
+.lb-opt { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+.lb-opt .switch { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.lb-opt .lb-nick { display: grid; gap: 4px; flex: 1 1 160px; }
+.lb-opt .inp { font-size: 16px; }
 
 /* ───────── HUD ───────── */
 #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
@@ -415,6 +423,14 @@ label.tg.hr input { margin-top: 3px; width: 18px; height: 18px; accent-color: va
 .emote-float { position: fixed; top: calc(var(--top-h, 70px) + 12px); right: 16px; z-index: 31; display: grid; gap: 8px; pointer-events: none; }
 .emote-bubble { display: flex; align-items: center; gap: 8px; padding: 8px 14px 8px 10px; border-radius: 999px; background: var(--glass); border: 2px solid var(--pc); box-shadow: var(--shadow); animation: emote 2.6s both; }
 .emote-bubble b { font-size: 30px; } .emote-bubble small { font-weight: 700; }
+.emote-bubble.chat { display: grid; gap: 2px; border-radius: 16px; max-width: min(300px, 70vw); padding: 8px 12px; animation-duration: 4.5s; }
+.emote-bubble.chat span { font-size: 14px; overflow-wrap: anywhere; }
+.chat-log { grid-column: 1 / -1; max-height: 150px; overflow-y: auto; display: grid; gap: 4px; align-content: start; padding: 4px 2px; font-size: 14px; }
+.chat-log p { margin: 0; padding: 4px 8px; border-left: 3px solid var(--pc); border-radius: 6px; background: rgba(0, 0, 0, .18); overflow-wrap: anywhere; }
+.chat-form { grid-column: 1 / -1; display: flex; gap: 6px; }
+.chat-form .inp { flex: 1; min-width: 0; font-size: 16px; }
+.emote-bar .chat-form button { width: auto; height: auto; font-size: 15px; padding: 0 14px; background: linear-gradient(180deg, var(--gold-2), #d7a840); }
+@media (max-width: 420px) { .emote-bar { width: calc(100vw - 16px); } .emote-bar > button { width: auto; height: 44px; } }
 @keyframes emote { 0% { opacity: 0; transform: translateY(-10px) scale(.6); } 12% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
 .daily, .rewards, .records { width: min(820px, 100%); display: grid; gap: 14px; align-self: start; }
 .daily h4, .rewards h4 { margin: 6px 0 0; }

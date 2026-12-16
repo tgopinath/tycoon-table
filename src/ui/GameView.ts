@@ -5,7 +5,7 @@ import { PERSONALITIES, TOKEN_BY_ID } from '../engine/data/rules';
 import type { GameEngine } from '../engine/GameEngine';
 import * as M from '../engine/managers';
 import type { Action, GameEvent, GameState, PayPrompt, Player, Prompt, TradeOffer } from '../engine/types';
-import { EMOTES } from '../net/room';
+import { CHAT_MAX, EMOTES, cleanChat } from '../net/room';
 import { sound } from '../audio/Sound';
 import type { BoardScene } from '../three/BoardScene';
 import { $, $$, esc, fmtTime, money, saveGame, saveSettings, type Settings, toast } from './util';
@@ -23,6 +23,8 @@ export interface NetLink {
   /** host → everyone */
   publish(s: GameState, evs: GameEvent[]): void;
   emote(e: string): void;
+  /** Send a chat line to the room (cleaned and length-limited by the room). */
+  chat(text: string): void;
   isOnline(uid: string): boolean;
   leave(): void;
 }
@@ -104,6 +106,44 @@ export class GameView {
     setTimeout(() => el.remove(), 2600);
   }
   private lastEmote = 0;
+  private chatLog: { by: string; t: string }[] = [];
+  /** A chat line from the room: kept in the chat sheet and shown as a bubble for a few seconds. */
+  showChat(by: string, text: string) {
+    const p = this.s.players.find(x => x.uid === by);
+    const t = cleanChat(text);
+    if (!p || !t) return;
+    this.chatLog.push({ by, t });
+    if (this.chatLog.length > 40) this.chatLog.shift();
+    this.renderChatLog();
+    if (by !== this.net?.uid) sound.play('click');
+    const host = $('#emote-float');
+    if (!host) return;
+    const el = document.createElement('div');
+    el.className = 'emote-bubble chat';
+    el.style.setProperty('--pc', p.color);
+    el.innerHTML = `<small>${icon(p)} ${esc(p.name)}</small><span>${esc(t)}</span>`;
+    host.appendChild(el);
+    setTimeout(() => el.remove(), 4500);
+  }
+  private renderChatLog() {
+    const log = $('#chat-log');
+    if (!log) return;
+    log.innerHTML = this.chatLog.map(m => {
+      const p = this.s.players.find(x => x.uid === m.by);
+      return `<p style="--pc:${p?.color ?? '#888'}"><b>${p ? `${icon(p)} ${esc(p.name)}` : 'Player'}</b> ${esc(m.t)}</p>`;
+    }).join('') || '<p class="muted sm">No messages yet. Say hi!</p>';
+    log.scrollTop = log.scrollHeight;
+  }
+  private lastChat = 0;
+  private sendChat() {
+    const inp = $<HTMLInputElement>('#chat-in');
+    if (!inp || !this.net) return;
+    const t = cleanChat(inp.value);
+    if (!t || Date.now() - this.lastChat < 1200) return;
+    this.lastChat = Date.now();
+    this.net.chat(t);
+    inp.value = '';
+  }
 
   /* ───────────── turn timer ───────────── */
   private actorSince = Date.now();
@@ -126,6 +166,7 @@ export class GameView {
     this.hud.hidden = false;
     this.hud.innerHTML = this.hudShell();
     this.hud.onclick = ev => this.onHudClick(ev);
+    this.hud.onsubmit = ev => { if ((ev.target as HTMLElement).id === 'chat-form') { ev.preventDefault(); this.sendChat(); } };
     window.onkeydown = ev => this.onKey(ev);
     window.onresize = () => this.measureTop();
     for (const p of this.s.players) this.shownCash.set(p.id, p.cash);
@@ -139,7 +180,7 @@ export class GameView {
   destroy() {
     if (this.tick) clearInterval(this.tick);
     if (this.aiTimer) clearTimeout(this.aiTimer);
-    this.hud.hidden = true; this.hud.innerHTML = ''; this.hud.onclick = null;
+    this.hud.hidden = true; this.hud.innerHTML = ''; this.hud.onclick = null; this.hud.onsubmit = null;
     window.onkeydown = null;
     window.onresize = null;
     this.closeModal();
@@ -300,7 +341,7 @@ export class GameView {
       <div class="top-actions">
         <button class="icon tg-btn" data-ui="left" title="Players &amp; portfolio" aria-label="Players and portfolio">👥</button>
         <button class="icon tg-btn" data-ui="right" title="Activity &amp; property info" aria-label="Activity and property info">📜</button>
-        ${this.net ? `<button class="icon" data-ui="emotes" title="Quick emotes" aria-label="Quick emotes">💬</button>` : ''}
+        ${this.net ? `<button class="icon" data-ui="emotes" title="Chat and emotes" aria-label="Chat and emotes">💬</button>` : ''}
         <button class="icon" data-ui="history" title="Transaction history">🧾</button>
         <button class="icon" data-ui="settings" title="Settings">⚙️</button>
         <button class="icon" data-ui="pause" title="Pause">⏸</button>
@@ -319,7 +360,9 @@ export class GameView {
     </div>
     <div class="tile-tip" id="tile-tip" hidden></div>
     <div class="emote-float" id="emote-float"></div>
-    ${this.net ? `<div class="emote-bar" id="emote-bar" hidden>${EMOTES.map(e => `<button data-ui="emote" data-e="${e}">${e}</button>`).join('')}</div>` : ''}
+    ${this.net ? `<div class="emote-bar" id="emote-bar" hidden>${EMOTES.map(e => `<button data-ui="emote" data-e="${e}">${e}</button>`).join('')}
+      <div class="chat-log" id="chat-log" aria-live="polite"></div>
+      <form class="chat-form" id="chat-form"><input class="inp" id="chat-in" maxlength="${CHAT_MAX}" placeholder="Message the table" autocomplete="off" enterkeyhint="send" aria-label="Chat message"><button class="btn gold" type="submit">Send</button></form></div>` : ''}
     <div class="dice-badge" id="dice-badge" hidden></div>
     <footer class="actions" id="p-actions"></footer>
     <div class="scrim" id="scrim"></div>`;
@@ -674,7 +717,7 @@ export class GameView {
       case 'pause': this.openPanel('pause'); break;
       case 'portfolio': this.portfolioPid = b.dataset.pid!; this.openPanel('portfolio'); break;
       case 'tile': this.selectTile(Number(b.dataset.tile)); break;
-      case 'emotes': { const bar = $('#emote-bar'); if (bar) bar.hidden = !bar.hidden; break; }
+      case 'emotes': { const bar = $('#emote-bar'); if (bar) { bar.hidden = !bar.hidden; if (!bar.hidden) this.renderChatLog(); } break; }
       case 'emote': {
         if (Date.now() - this.lastEmote < 1500) break;
         this.lastEmote = Date.now();

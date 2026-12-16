@@ -1,9 +1,7 @@
 {
-  "_comment": "Tycoon Table online rooms. Merge ONLY this tycoonTable block into the shared gopinath-apps Realtime Database rules (next to mactalk, neonStrike, ...). Not deployed by this repo.",
+  "_comment": "Tycoon Table online rooms, room chat and the opt-in daily leaderboard. Merge ONLY this tycoonTable block into the shared gopinath-apps Realtime Database rules (next to mactalk, neonStrike, ...). Not deployed by this repo.",
   "tycoonTable": {
-    "probe": {
-      ".read": "auth != null"
-    },
+    "probe": { ".read": "auth != null" },
     "rooms": {
       "$code": {
         ".read": "auth != null",
@@ -56,6 +54,38 @@
             "by": { ".validate": "newData.isString()" },
             "e": { ".validate": "newData.isString() && newData.val().length <= 16" },
             "at": { ".validate": "newData.isNumber()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "chat": {
+          "$id": {
+            ".write": "auth != null && ((!data.exists() && newData.child('by').val() === auth.uid && data.parent().parent().child('seats/' + auth.uid).exists()) || (!newData.exists() && data.parent().parent().child('meta/host').val() === auth.uid))",
+            ".validate": "newData.hasChildren(['by', 't', 'at'])",
+            "by": { ".validate": "newData.isString()" },
+            "t": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 120" },
+            "at": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    },
+    "leaderboard": {
+      "daily": {
+        "$date": {
+          ".read": "auth != null",
+          ".indexOn": [
+            "worth"
+          ],
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && $date.matches(/^20[0-9][0-9]-[01][0-9]-[0-3][0-9]$/)",
+            ".validate": "newData.hasChildren(['name', 'worth', 'won', 'place', 'rounds', 'board', 'at']) && (!data.exists() || (newData.child('won').val() === true && data.child('won').val() === false) || (newData.child('won').val() === data.child('won').val() && newData.child('worth').val() >= data.child('worth').val()))",
+            "name": { ".validate": "newData.isString() && newData.val().matches(/^[^<>@:\\/\\\\.]{2,14}$/)" },
+            "worth": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000000" },
+            "won": { ".validate": "newData.isBoolean() && (newData.val() === false || newData.parent().child('place').val() === 1)" },
+            "place": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 6" },
+            "rounds": { ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 60" },
+            "board": { ".validate": "newData.val() === 'classic' || newData.val() === 'india'" },
+            "at": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
             "$other": { ".validate": false }
           }
         }

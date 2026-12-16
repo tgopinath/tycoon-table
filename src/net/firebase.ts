@@ -54,6 +54,12 @@ async function open(): Promise<Transport> {
     remove: async p => { await db.remove(r(p)); },
     onValue: (p, cb) => { const u = db.onValue(r(p), s => cb(s.val()), () => cb(null)); unsubs.push(u); return u; },
     onChildAdded: (p, cb) => { const u = db.onChildAdded(r(p), s => cb(s.key!, s.val())); unsubs.push(u); return u; },
+    top: async (p, child, n) => {
+      const snap = await db.get(db.query(r(p), db.orderByChild(child), db.limitToLast(n)));
+      const out: [string, unknown][] = [];
+      snap.forEach(c => { out.push([c.key!, c.val()]); });
+      return out.reverse();
+    },
     onDisconnectSet: (p, v) => { void db.onDisconnect(r(p)).set(v); },
     close: () => { unsubs.splice(0).forEach(u => u()); },
   };

@@ -5,6 +5,7 @@ import type { PlayerConfig } from '../engine/GameEngine';
 import type { Rules, SkinId, TokenId } from '../engine/types';
 import { sound } from '../audio/Sound';
 import { SKINS, dayKey, type DailyInfo, type Meta } from '../meta';
+import { cleanNick, type LbEntry, type LbPrefs } from '../net/leaderboard';
 import { MAX_SEATS, normCode, type Room, type Seat } from '../net/room';
 import { $, $$, esc } from './util';
 import { rulesSummary, show } from './screens';
@@ -79,7 +80,14 @@ export function onlineLobby(room: Room, h: { start(): void; leave(): void }) {
 }
 
 /* ───────────── Daily challenge ───────────── */
-export function dailyScreen(d: DailyInfo, meta: Meta, h: { play(): void; back(): void; resume: (() => void) | null }) {
+export interface LbHooks {
+  prefs: LbPrefs;
+  /** Load a day's shared board. Rejects with a readable message when online play isn't available. */
+  load(date: string): Promise<LbEntry[]>;
+  /** Save the opt-in choice and nickname (posting today's best when turning on, taking it down when turning off). */
+  save(p: LbPrefs): Promise<void>;
+}
+export function dailyScreen(d: DailyInfo, meta: Meta, h: { play(): void; back(): void; resume: (() => void) | null; lb: LbHooks }) {
   const b = BOARDS[d.board];
   const today = meta.daily[d.date];
   const recent = Object.entries(meta.daily).sort(([a], [b2]) => b2.localeCompare(a)).slice(0, 7);
@@ -96,10 +104,52 @@ export function dailyScreen(d: DailyInfo, meta: Meta, h: { play(): void; back():
       ${recent.map(([k, r]) => `<tr class="${r.won ? 'win' : ''}"><td>${k}${k === dayKey() ? ' (today)' : ''}</td><td>${r.won ? '🏆 1st' : `#${r.place}`}</td><td>${r.worth.toLocaleString()}</td><td>${r.rounds}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No daily games yet.</td></tr>'}
     </tbody></table></div>
     <p class="muted sm">Daily wins so far: <b>${meta.dailyWins}</b></p>
+    <section class="lb-shared" id="lb-shared"></section>
   </div>`);
   on('[data-a="back"]', () => h.back());
   on('[data-a="play"]', () => h.play());
   on('[data-a="resume"]', () => h.resume?.());
+  sharedBoard(d.date, h.lb);
+}
+
+/** The shared (online) leaderboard for the daily challenge. Opt-in, nickname only. */
+function sharedBoard(today: string, lb: LbHooks) {
+  const box = $('#lb-shared');
+  const yesterday = (() => { const [y, m, dd] = today.split('-').map(Number); return dayKey(new Date(y, m - 1, dd - 1)); })();
+  let date = today;
+  let msg = '';
+  let busy = false;
+  const render = (rows: LbEntry[] | null, err = '') => {
+    const p = lb.prefs;
+    box.innerHTML = `<h4>🌍 Everyone’s scores</h4>
+      <div class="seg" role="tablist">${[[today, 'Today'], [yesterday, 'Yesterday']].map(([k, l]) => `<button class="btn ${date === k ? 'on' : ''}" data-lbday="${k}" role="tab" aria-selected="${date === k}">${l}</button>`).join('')}</div>
+      ${err ? `<p class="warnline">${esc(err)}</p>` : rows == null ? '<p class="muted sm">Loading…</p>' : `<div class="table-wrap"><table class="lb"><thead><tr><th>#</th><th>Player</th><th>Result</th><th>Net worth</th></tr></thead><tbody>
+        ${rows.map(r => `<tr class="${r.me ? 'me' : ''} ${r.won ? 'win' : ''}"><td>${r.rank || '–'}</td><td>${esc(r.name)}${r.me ? ' (you)' : ''}</td><td>${r.won ? '🏆 Won' : `#${r.place} of 4`}</td><td>${r.worth.toLocaleString()}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No scores posted for this day yet.</td></tr>'}
+      </tbody></table></div>`}
+      <div class="lb-opt">
+        <label class="switch"><input type="checkbox" id="lb-on" ${p.optIn ? 'checked' : ''}> Post my daily results here</label>
+        <label class="lb-nick">Nickname<input class="inp" id="lb-nick" maxlength="14" value="${esc(p.name)}" placeholder="2–14 letters" autocomplete="off"></label>
+        <button class="btn" data-lb="save" ${busy ? 'disabled' : ''}>Save</button>
+      </div>
+      <p class="muted sm">Only your nickname and your daily result (place, net worth, rounds) are shared. Turn it off any time to take today’s entry down.</p>
+      ${msg ? `<p class="sm">${esc(msg)}</p>` : ''}`;
+    $$('[data-lbday]', box).forEach(b => b.addEventListener('click', () => { date = b.dataset.lbday!; load(); }));
+    $('[data-lb="save"]', box).addEventListener('click', async () => {
+      const optIn = $<HTMLInputElement>('#lb-on', box).checked;
+      const raw = $<HTMLInputElement>('#lb-nick', box).value;
+      const name = cleanNick(raw);
+      if (optIn && !name) { msg = 'Pick a nickname of 2–14 letters or numbers (no links or symbols).'; render(rows, err); return; }
+      busy = true; msg = 'Saving…'; render(rows, err);
+      try { await lb.save({ optIn, name: name ?? raw.trim().slice(0, 14) }); msg = optIn ? 'Saved. Your best result today is on the board.' : 'Saved. Your results stay on this device.'; }
+      catch (e) { msg = (e as Error).message || 'Could not save.'; }
+      busy = false; load();
+    });
+  };
+  const load = () => {
+    render(null);
+    lb.load(date).then(rows => render(rows), e => render([], (e as Error).message || 'Could not load the leaderboard.'));
+  };
+  load();
 }
 
 /* ───────────── Login streak + token skins ───────────── */
